@@ -9,6 +9,7 @@ it("scopes push requests by server key and cannot release private content or a d
     "0004_apps",
     "0005_operations",
     "0006_push",
+    "0007_managed_accounts",
   );
   try {
     const owner = await testSession(db, "owner"),

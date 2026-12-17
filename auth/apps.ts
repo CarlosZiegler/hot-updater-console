@@ -2,7 +2,12 @@ import type { D1Database } from "@cloudflare/workers-types";
 
 const roles = ["viewer", "developer", "publisher", "admin"] as const;
 export type AppRole = (typeof roles)[number];
+type Account = { id: string; name: string; appleTeamId?: string | null };
+type AccountAccess = Account & { canCreate: boolean; hasApps: boolean };
 export type AppContext = Readonly<{
+  baseURL: string;
+  accounts: AccountAccess[];
+  canCreateAccount: boolean;
   db: D1Database;
   organizationId: string;
   organization: string;
@@ -16,6 +21,9 @@ type Member = { userId: string; name: string; email: string; role: AppRole; inhe
 type Invitation = { id: string; email: string; role: AppRole; expiresAt: string };
 type Pending = Omit<Invitation, "email"> & { appId: string; name: string };
 export type AppsResponse = {
+  accountId: string;
+  accounts: Account[];
+  canCreateAccount: boolean;
   organization: string;
   canCreate: boolean;
   userId: string;
@@ -25,37 +33,83 @@ export type AppsResponse = {
 
 const isRole = (value: unknown): value is AppRole => roles.some((role) => role === value);
 
-// The shared project only identifies the host. A managed app never grants
-// membership in the organization or a project in the legacy console.
+const authorizedInviter = `
+  EXISTS (SELECT 1 FROM managed_app_access sender
+    WHERE sender.app_id = i.app_id AND sender.user_id = i.inviter_id AND sender.role = 'admin')
+`;
+
+// A managed account belongs to this shared host only. Membership of an
+// unrelated Better Auth organization never makes its apps visible here.
 export const getAppContext = async (
   db: D1Database,
   baseURL: string,
   userId: string,
 ): Promise<AppContext | null> => {
-  const identity = await db
+  const { results } = await db
     .prepare(`
-    SELECT o.id AS organizationId, o.name AS organization, u.email, m.role
-    FROM project p JOIN organization o ON o.id = p.organization_id
-    JOIN user u ON u.id = ? AND u.email_verified = 1
-    LEFT JOIN member m ON m.organization_id = o.id AND m.user_id = u.id
-    WHERE p.id = 'shared' AND p.url = ?
+    WITH access AS (
+      SELECT o.id, o.name, u.email, s.organization_id = s.host_organization_id AS isHost,
+        coalesce(m.role IN ('owner','admin'), 0) AS canCreate,
+        CASE WHEN m.role IN ('owner','admin') THEN s.apple_team_id END AS appleTeamId,
+        EXISTS (
+          SELECT 1 FROM managed_app a JOIN managed_app_access g ON g.app_id = a.id
+          WHERE a.organization_id = o.id AND g.user_id = u.id
+        ) AS hasApps,
+        EXISTS (
+          SELECT 1 FROM managed_app_invitation i JOIN managed_app a ON a.id = i.app_id
+          WHERE a.organization_id = o.id AND i.email = u.email AND i.expires_at > ?
+          AND ${authorizedInviter}
+        ) AS pending
+      FROM managed_account_scope s JOIN organization o ON o.id = s.organization_id
+      JOIN user u ON u.id = ? AND u.email_verified = 1
+      LEFT JOIN member m ON m.organization_id = o.id AND m.user_id = u.id
+      WHERE s.url = ?
+    )
+    SELECT * FROM access WHERE canCreate OR hasApps OR pending
+    ORDER BY isHost DESC, (canCreate OR hasApps) DESC, name, id
   `)
-    .bind(userId, baseURL)
-    .first<{
-      organizationId: string;
-      organization: string;
+    .bind(Date.now(), userId, baseURL)
+    .all<{
+      id: string;
+      name: string;
       email: string;
-      role: string | null;
+      isHost: number;
+      canCreate: number;
+      hasApps: number;
+      appleTeamId: string | null;
     }>();
-  if (!identity) return null;
+  const first = results[0];
+  if (!first) return null;
+  const accounts = results.map(({ id, name, appleTeamId, canCreate, hasApps }) => ({
+    id,
+    name,
+    canCreate: Boolean(canCreate),
+    hasApps: Boolean(hasApps),
+    ...(canCreate ? { appleTeamId } : {}),
+  }));
   return {
     db,
+    baseURL,
     userId,
-    email: identity.email.trim().toLowerCase(),
-    organizationId: identity.organizationId,
-    organization: identity.organization,
-    canCreate: identity.role === "owner" || identity.role === "admin",
+    accounts,
+    canCreateAccount: Boolean(first.isHost && first.canCreate),
+    email: first.email.trim().toLowerCase(),
+    organizationId: first.id,
+    organization: first.name,
+    canCreate: Boolean(first.canCreate),
   };
+};
+
+export const selectAccount = (context: AppContext, accountId: string): AppContext | null => {
+  const account = context.accounts.find(({ id }) => id === accountId);
+  return account
+    ? {
+        ...context,
+        organizationId: account.id,
+        organization: account.name,
+        canCreate: account.canCreate,
+      }
+    : null;
 };
 
 const visibleApps = `
@@ -104,11 +158,6 @@ export const createApp = async (
     .run();
   return result.meta.changes ? { id, name: title, slug, role: "admin" } : null;
 };
-
-const authorizedInviter = `
-  EXISTS (SELECT 1 FROM managed_app_access sender
-    WHERE sender.app_id = i.app_id AND sender.user_id = i.inviter_id AND sender.role = 'admin')
-`;
 
 export const readApps = async (context: AppContext): Promise<AppsResponse | null> => {
   const { db, organizationId, userId, email } = context;
@@ -168,6 +217,11 @@ export const readApps = async (context: AppContext): Promise<AppsResponse | null
     }
   }
   return {
+    accountId: organizationId,
+    accounts: context.accounts.map(({ id, name, canCreate, appleTeamId }) =>
+      canCreate ? { id, name, appleTeamId } : { id, name },
+    ),
+    canCreateAccount: context.canCreateAccount,
     organization: context.organization,
     canCreate: context.canCreate,
     userId,
@@ -328,10 +382,82 @@ const noStore = { "cache-control": "private, no-store" };
 export const appError = (status: keyof typeof errors) =>
   Response.json({ error: errors[status] }, { status, headers: noStore });
 
-export const handleApps = async (request: Request, context: AppContext) => {
+const changeAccount = async (context: AppContext, body: Record<string, unknown>) => {
+  const { db, baseURL, userId, organizationId } = context;
+  const creating = body.action === "createAccount";
+  if (creating ? !context.canCreateAccount : !context.canCreate) return appError(403);
+  const team = creating ? (body.appleTeamId ?? null) : body.appleTeamId;
+  if (team !== null && (typeof team !== "string" || !/^[A-Z0-9]{10}$/.test(team)))
+    return appError(400);
+
+  let id = organizationId;
+  if (creating) {
+    if (
+      typeof body.name !== "string" ||
+      typeof body.slug !== "string" ||
+      !validApp(body.name.trim(), body.slug)
+    )
+      return appError(400);
+    id = crypto.randomUUID();
+    const now = Date.now();
+    // Only the primary host's administrators may create accounts. A slug
+    // collision inserts no rows and never grants access to the existing owner.
+    const [created] = await db.batch([
+      db
+        .prepare(`
+        INSERT INTO organization (id, name, slug, created_at)
+        SELECT ?, ?, ?, ? FROM project p JOIN member m ON m.organization_id = p.organization_id
+        WHERE p.id = 'shared' AND p.url = ? AND m.user_id = ? AND m.role IN ('owner','admin')
+        ON CONFLICT (slug) DO NOTHING
+      `)
+        .bind(id, body.name.trim(), body.slug, now, baseURL, userId),
+      db
+        .prepare(`
+        INSERT INTO member (id, organization_id, user_id, role, created_at)
+        SELECT ?, id, ?, 'owner', ? FROM organization WHERE id = ?
+      `)
+        .bind(crypto.randomUUID(), userId, now, id),
+      db
+        .prepare(`
+        INSERT INTO managed_account (organization_id, host_organization_id, host_project_id, apple_team_id)
+        SELECT o.id, p.organization_id, p.id, ? FROM organization o JOIN project p ON p.id = 'shared'
+        WHERE o.id = ? AND p.url = ?
+      `)
+        .bind(team, id, baseURL),
+    ]);
+    if (!created.meta.changes) return appError(409);
+  } else {
+    const updated = await db
+      .prepare(`
+      INSERT INTO managed_account (organization_id, host_organization_id, host_project_id, apple_team_id)
+      SELECT s.organization_id, s.host_organization_id, s.host_id, ?
+      FROM managed_account_scope s JOIN member m ON m.organization_id = s.organization_id
+      WHERE s.organization_id = ? AND s.url = ? AND m.user_id = ? AND m.role IN ('owner','admin')
+      ON CONFLICT (organization_id) DO UPDATE SET apple_team_id = excluded.apple_team_id
+    `)
+      .bind(team, organizationId, baseURL, userId)
+      .run();
+    if (!updated.meta.changes) return appError(403);
+  }
+  const updated = await getAppContext(db, baseURL, userId);
+  return (updated && selectAccount(updated, id)) ?? appError(403);
+};
+
+export const handleApps = async (request: Request, initial: AppContext) => {
+  const ids = new URL(request.url).searchParams.getAll("account");
+  if (ids.length > 1) return appError(400);
+  let context = ids.length ? selectAccount(initial, ids[0]!) : initial;
+  if (!context) return appError(403);
   if (request.method === "POST") {
-    const status = await changeApps(context, await request.json().catch(() => null));
-    if (status !== 200) return appError(status);
+    const body = await request.json().catch(() => null);
+    if (isObject(body) && (body.action === "createAccount" || body.action === "setAppleTeam")) {
+      const updated = await changeAccount(context, body);
+      if (updated instanceof Response) return updated;
+      context = updated;
+    } else {
+      const status = await changeApps(context, body);
+      if (status !== 200) return appError(status);
+    }
   } else if (request.method !== "GET") {
     return appError(405);
   }

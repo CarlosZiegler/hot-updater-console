@@ -5,6 +5,7 @@ import {
   getAppContext,
   lookupApp,
   readApps,
+  selectAccount,
   type AppContext,
   type AppRole,
 } from "./apps";
@@ -96,12 +97,38 @@ export async function appOperations(
   } else context = await session();
   if (!context) return deny();
   const { userId } = context;
+  const requested = new URL(request.url).searchParams.getAll("account");
+  if (
+    requested.length > 1 ||
+    (body.accountId !== undefined && typeof body.accountId !== "string") ||
+    (requested.length && body.accountId !== undefined && body.accountId !== requested[0])
+  )
+    return invalid();
+  const accountId = body.accountId ?? requested[0];
+  if (accountId !== undefined) {
+    context = selectAccount(context, accountId);
+    if (!context) return deny();
+  } else if (operations.has(action) && typeof appId === "string" && context.accounts.length > 1) {
+    // Older clients send only the app ID. Match it to a visible account and
+    // still require the live app grant below for every read and write.
+    const organization = await db
+      .prepare(`
+      SELECT a.organization_id FROM managed_app a
+      JOIN managed_account_scope s ON s.organization_id = a.organization_id
+      JOIN managed_app_access g ON g.app_id = a.id
+      WHERE s.url = ? AND a.id = ? AND g.user_id = ?
+    `)
+      .bind(origin, appId, userId)
+      .first<string>("organization_id");
+    context = organization ? selectAccount(context, organization) : null;
+    if (!context) return deny();
+  }
   if (action === "pair" && !auth) {
     const challenge = body.challenge;
     if (
       typeof challenge !== "string" ||
       !/^[0-9a-f]{64}$/.test(challenge) ||
-      (!context.canCreate && !(await readApps(context))?.apps.length)
+      !context.accounts.some((account) => account.canCreate || account.hasApps)
     )
       return deny();
     const expires = now + 8 * 60 * 60 * 1000;
@@ -120,6 +147,8 @@ export async function appOperations(
     return data
       ? result({
           organization: data.organization,
+          accountId: data.accountId,
+          accounts: data.accounts.map(({ id, name }) => ({ id, name })),
           apps: data.apps.map(({ id, name, slug, role }) => ({ id, name, slug, role })),
         })
       : deny();

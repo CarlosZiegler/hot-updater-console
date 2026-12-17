@@ -151,7 +151,7 @@ companion CLI to publish it. The Worker needs no Apple credentials.
 ### Managed projects on a shared installation
 
 Build the companion console fork using the workspace build script. Apply the
-identity migrations through 0006 to AUTH_DB. Set HOT_UPDATER_MANAGED_APPS to
+identity migrations through 0007 to AUTH_DB. Set HOT_UPDATER_MANAGED_APPS to
 "1" on the organization host whose project ID is "shared". Keep the owner
 allowlist. Set PROJECT_VAULT_KEY to a secret containing 32 random bytes in
 base64. Preserve that key on subsequent deployments. Changing it without a
@@ -178,3 +178,29 @@ Pair the CLI only from a terminal you control. The eight-hour session replaces
 previous pairings and can be revoked under Projects. Public variables require
 the EXPO_PUBLIC_ prefix. Sealed values cannot be downloaded by the CLI.
 This version continues to use locally provisioned signing and release adapters.
+
+### Accounts on a shared installation
+
+Apply `0007_managed_accounts.sql` before updating the Worker. It adds
+a host binding and a view without moving existing projects. The shared
+project's organization remains the default. An owner or admin of that
+organization can create a separate account and becomes its first owner.
+Each account uses Better Auth organization and member records. Creating
+an account grants no permissions on the legacy shared backend.
+
+Use `/api/auth/apps?account=<organization-id>` to select an account on reads
+and writes. The registry includes `accountId`, visible `accounts` and
+`canCreateAccount`. The current account's `canCreate` controls project
+creation and Apple Team ID editing. Shared host administrators can POST
+`{action:"createAccount",name,slug,appleTeamId?}` to select the new account.
+Slugs are globally unique for organizations. Project slugs are unique
+within each account. Use `{action:"setAppleTeam",appleTeamId}` with ten
+uppercase letters or digits, or null to clear. Only organization admins
+and owners see the identifier. It is descriptive and never authorizes
+signing, selects a credential or contacts Apple.
+
+Include the account ID in invitation links. Verified guests see only
+accounts with a valid invitation or project grant. An invitation alone
+does not allow project operations. The CLI can send `accountId` with
+`projects` or `create` to select an account. Existing clients can keep
+using a linked app ID. Each operation checks current project access.

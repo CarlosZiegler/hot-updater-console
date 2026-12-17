@@ -9,6 +9,7 @@ it("keeps app data, secrets, CLI and the legacy backend scoped to current access
     "0003_rate_limit",
     "0004_apps",
     "0005_operations",
+    "0007_managed_accounts",
   );
   try {
     const owner = await testSession(db, "owner"),
@@ -61,6 +62,48 @@ it("keeps app data, secrets, CLI and the legacy backend scoped to current access
         })
       ).status,
     ).toBe(200);
+    const secondary = await consoleAuth.handle(
+      requestFor(db, owner, config, "/api/auth/apps", {
+        action: "createAccount",
+        name: "Second",
+        slug: "second",
+        appleTeamId: "0123456789",
+      }),
+    );
+    expect(secondary.status).toBe(200);
+    const { accountId } = (await secondary.json()) as { accountId: string };
+    const ownerToken = randomBytes(32).toString("hex");
+    expect(
+      (
+        await run(owner, {
+          action: "pair",
+          challenge: createHash("sha256").update(ownerToken).digest("hex"),
+        })
+      ).status,
+    ).toBe(200);
+    const created = await run(
+      "",
+      { action: "create", accountId, name: "A", slug: "a" },
+      ownerToken,
+    );
+    expect(created.status).toBe(200);
+    const { id } = (await created.json()) as { id: string };
+    const projects = await run("", { action: "projects", accountId }, ownerToken);
+    expect(await projects.json()).toEqual({
+      accountId,
+      organization: "Second",
+      accounts: [
+        { id: "o", name: "Demo" },
+        { id: accountId, name: "Second" },
+      ],
+      apps: [{ id, name: "A", slug: "a", role: "admin" }],
+    });
+    expect((await run("", { action: "projects", accountId }, token)).status).toBe(403);
+    expect((await run("", { action: "details", appId: id }, ownerToken)).status).toBe(200);
+    expect(
+      (await run("", { action: "details", appId: id, accountId: "o" }, ownerToken)).status,
+    ).toBe(403);
+    expect((await run("", { action: "details", appId: id }, token)).status).toBe(403);
     const pull = { action: "pull", environment: "preview", appId: "a" };
     expect((await run("", pull, token)).status).toBe(403);
     await db.prepare("UPDATE managed_app_member SET role='developer'").run();

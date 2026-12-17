@@ -18,6 +18,9 @@ const setup = async () => {
     "0002_organizations",
     "0003_rate_limit",
     "0004_apps",
+    "0005_operations",
+    "0006_push",
+    "0007_managed_accounts",
   );
   try {
     const owner = await testSession(db, "owner");
@@ -244,6 +247,142 @@ describe("Managed apps", () => {
       expect((await call(guest, { action: "accept", invitationId: id })).status).toBe(403);
       await read(owner, { ...cancel, invitationId: next });
       expect((await call(guest, { action: "accept", invitationId: next })).status).toBe(403);
+    } finally {
+      await dispose();
+    }
+  });
+});
+
+describe("Accounts on one managed host", () => {
+  const account = {
+    action: "createAccount",
+    name: "Separate",
+    slug: "separate",
+    appleTeamId: "AB12345678",
+  };
+
+  it("binds a new account to its creator without moving apps or sharing settings", async () => {
+    const { owner, guest, call, read, db, dispose } = await setup();
+    const scoped = (id: string, body?: Record<string, unknown>) =>
+      consoleAuth.handle(requestFor(db, owner, host, "/api/auth/apps?account=" + id, body));
+    try {
+      expect((await call(guest, account)).status).toBe(403);
+      expect((await call(owner, { ...account, slug: "other" })).status).toBe(409);
+      expect((await call(owner, { ...account, appleTeamId: "invalid" })).status).toBe(400);
+      expect((await scoped("b")).status).toBe(403);
+      expect((await scoped("b", { action: "create", name: "Other", slug: "other" })).status).toBe(
+        403,
+      );
+      expect((await scoped("a&account=b")).status).toBe(400);
+      const created = await read(owner, account);
+      expect(created).toMatchObject({
+        accountId: expect.any(String),
+        organization: "Separate",
+        canCreateAccount: true,
+        apps: [],
+        canCreate: true,
+        accounts: [
+          { id: "a", name: "Studio", appleTeamId: null },
+          { id: created.accountId, name: "Separate", appleTeamId: account.appleTeamId },
+        ],
+      });
+      const { accountId } = created;
+      expect((await call(owner, account)).status).toBe(409);
+      expect(await db.prepare("SELECT count(*) AS total FROM organization").first("total")).toBe(3);
+      expect(await db.prepare("SELECT count(*) AS total FROM project").first("total")).toBe(1);
+      expect(
+        await db
+          .prepare("SELECT count(*) AS total FROM member WHERE user_id='owner'")
+          .first("total"),
+      ).toBe(2);
+      const state = (await (
+        await scoped(accountId, { action: "create", name: "Atlas 2", slug: "atlas" })
+      ).json()) as AppsResponse;
+      expect(state.apps).toHaveLength(1);
+      expect(state.apps[0]).toMatchObject({ name: "Atlas 2", role: "admin" });
+      const original = await read(owner, { action: "setAppleTeam", appleTeamId: "0123456789" });
+      expect(original.apps.map((a) => a.id)).toEqual(["atlas", "orbit"]);
+      expect(original.accounts.map((a) => a.appleTeamId)).toEqual([
+        "0123456789",
+        account.appleTeamId,
+      ]);
+      const cleared = (await (
+        await scoped(accountId, { action: "setAppleTeam", appleTeamId: null })
+      ).json()) as AppsResponse;
+      expect(cleared.accounts.map((a) => a.appleTeamId)).toEqual(["0123456789", null]);
+      expect(
+        (
+          await scoped(accountId, {
+            action: "invite",
+            appId: "atlas",
+            role: "viewer",
+            email: "another@example.com",
+          })
+        ).status,
+      ).toBe(403);
+      expect((await scoped(accountId, { action: "setAppleTeam" })).status).toBe(400);
+      expect(
+        (await scoped(accountId, { action: "setAppleTeam", appleTeamId: "123456789!" })).status,
+      ).toBe(400);
+      await db.prepare("DELETE FROM member WHERE user_id='owner' AND organization_id='a'").run();
+      expect((await read(owner)).canCreateAccount).toBe(false);
+      expect((await call(owner, { ...account, slug: "second" })).status).toBe(403);
+    } finally {
+      await dispose();
+    }
+  });
+
+  it("keeps a secondary invitation and direct app admin scoped without exposing team IDs", async () => {
+    const { owner, guest, call, read, db, dispose, request, invite } = await setup();
+    try {
+      const { accountId } = await read(owner, account);
+      const scoped = (cookie: string, body?: Record<string, unknown>) =>
+        consoleAuth.handle(
+          requestFor(db, cookie, host, "/api/auth/apps?account=" + accountId, body),
+        );
+      expect((await scoped(guest)).status).toBe(403);
+      const state = (await (
+        await scoped(owner, { action: "create", name: "Atlas", slug: "atlas" })
+      ).json()) as AppsResponse;
+      const appId = state.apps[0]!.id;
+      await scoped(owner, { action: "create", name: "Private", slug: "private" });
+      await scoped(owner, { action: "invite", appId, role: "admin", email: "guest@example.com" });
+      const pending = await read(guest);
+      expect(pending.accounts).toEqual([{ id: accountId, name: "Separate" }]);
+      expect(pending.apps).toHaveLength(0);
+      expect(pending.pending).toHaveLength(1);
+      const operation = (accountId?: string) =>
+        consoleAuth.handle(
+          requestFor(db, guest, host, "/api/auth/operations", {
+            action: "details",
+            appId,
+            accountId,
+          }),
+        );
+      expect((await operation()).status).toBe(403);
+      await read(guest, { action: "accept", invitationId: pending.pending[0]!.id });
+      expect((await operation()).status).toBe(200);
+      expect(
+        (await call(guest, { action: "setAppleTeam", appleTeamId: "0000000000" })).status,
+      ).toBe(403);
+      expect((await call(guest, account)).status).toBe(403);
+      expect((await consoleAuth.getAccess(request(guest))).status).toBe("forbidden");
+      await read(guest, { action: "accept", invitationId: await invite() });
+      const primary = await read(guest);
+      expect(primary.accountId).toBe("a");
+      expect(primary.accounts).toEqual([
+        { id: "a", name: "Studio" },
+        { id: accountId, name: "Separate" },
+      ]);
+      expect((await operation()).status).toBe(200);
+      expect((await operation("a")).status).toBe(403);
+      expect((await operation("b")).status).toBe(403);
+      const secondary = (await (await scoped(guest)).json()) as AppsResponse;
+      expect(secondary.apps.map((a) => a.id)).toEqual([appId]);
+      expect(secondary.canCreate).toBe(false);
+      await scoped(owner, { action: "revoke", appId, userId: "guest" });
+      expect((await operation()).status).toBe(403);
+      expect((await scoped(guest)).status).toBe(403);
     } finally {
       await dispose();
     }
