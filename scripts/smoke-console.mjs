@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const runtime = process.argv[2];
+const fork = process.argv[3] === "--workspace";
 assert(["node", "cloudflare"].includes(runtime), "Choose node or cloudflare.");
 const secrets = {
   BETTER_AUTH_SECRET: "local-smoke-test-session-secret-at-least-32-characters",
@@ -39,7 +40,10 @@ if (runtime === "cloudflare") {
     workers: [
       {
         configPath: new URL("wrangler.json", serverDir),
-        vars: { BETTER_AUTH_URL: "http://localhost" },
+        vars: {
+          BETTER_AUTH_URL: "http://localhost",
+          ...(fork ? { HOT_UPDATER_CONSOLE_AUTH_MODE: "d1" } : {}),
+        },
         secrets,
       },
     ],
@@ -103,12 +107,14 @@ try {
   assert.equal(session.status, 200);
   assert.equal(await session.json(), null);
 
-  const download = await server.fetch("http://localhost/api/bundles/nonexistent/download");
+  const resource = fork ? "artifacts" : "bundles";
+  const download = await server.fetch(`http://localhost/api/${resource}/nonexistent/download`);
   assert.equal(download.status, 401, "Downloads authorize before reading storage.");
 
   for (const [name, method] of [
     ["getChannels_createServerFn_handler", "GET"],
     ["createChannel_createServerFn_handler", "POST"],
+    ...(fork ? [["getBuildOverview_createServerFn_handler", "GET"]] : []),
   ]) {
     const id = functions[name];
     assert(id, `Missing server function: ${name}`);

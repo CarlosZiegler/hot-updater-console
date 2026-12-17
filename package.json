@@ -8,6 +8,7 @@
   "scripts": {
     "dev": "vite dev --port 3000",
     "build": "NODE_ENV=production vite build",
+    "build:workspace": "node scripts/build-workspace.mjs",
     "build:node": "NODE_ENV=production NITRO_PRESET=node_server vite build",
     "build:cloudflare": "NODE_ENV=production NITRO_PRESET=cloudflare_module vite build",
     "deploy:cloudflare": "pnpm build:cloudflare && wrangler deploy",
