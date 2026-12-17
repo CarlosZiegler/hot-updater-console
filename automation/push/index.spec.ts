@@ -388,6 +388,7 @@ function createTestEnv(overrides: Partial<Env> = {}) {
     PUSH_KEY: TEST_KEY_B64,
     PUSH_ENABLED: "1",
     PUSH_PROJECT_CONTROLS: "0",
+    EXPO_PUSH_APPS: [APP_A, APP_B].join(","),
     EXPO_ACCESS_TOKENS: JSON.stringify({ [APP_A]: "expo-access-token-a" }),
     ...overrides,
   };
@@ -415,7 +416,12 @@ describe("push-worker", () => {
     const { env, queue } = createTestEnv({ PUSH_ENABLED: "0" });
 
     const regRes = await handleFetch(
-      makeRequest("/register", { appId: APP_A, deviceId: "dev-1", token: TOKEN_1 }),
+      makeRequest("/register", {
+        appId: APP_A,
+        deviceId: "dev-1",
+        provider: "expo",
+        token: TOKEN_1,
+      }),
       env,
     );
     expect(regRes.status).toBe(503);
@@ -435,7 +441,12 @@ describe("push-worker", () => {
 
     const statusRes = await handleFetch(makeRequest("/status", { appId: APP_A }), env);
     expect(statusRes.status).toBe(200);
-    expect(await statusRes.json()).toEqual({ enabled: false, devices: 0, recent: [] });
+    expect(await statusRes.json()).toEqual({
+      enabled: false,
+      devices: 0,
+      recent: [],
+      providers: { apns: "missing", fcm: "missing", expo: true },
+    });
   });
 
   it("validates HTTP methods, routes, UUIDs, Expo push tokens, and PUSH_KEY", async () => {
@@ -476,7 +487,12 @@ describe("push-worker", () => {
 
     const badKeyEnv = createTestEnv({ PUSH_KEY: btoa("too-short") }).env;
     const badKeyRes = await handleFetch(
-      makeRequest("/register", { appId: APP_A, deviceId: "dev-1", token: TOKEN_1 }),
+      makeRequest("/register", {
+        appId: APP_A,
+        deviceId: "dev-1",
+        provider: "expo",
+        token: TOKEN_1,
+      }),
       badKeyEnv,
     );
     expect(badKeyRes.status).toBe(503);
@@ -489,7 +505,12 @@ describe("push-worker", () => {
     const secretBody = "Sensitive Payload Body";
 
     const regRes = await handleFetch(
-      makeRequest("/register", { appId: APP_A, deviceId: "dev-1", token: TOKEN_1 }),
+      makeRequest("/register", {
+        appId: APP_A,
+        deviceId: "dev-1",
+        provider: "expo",
+        token: TOKEN_1,
+      }),
       env,
     );
     expect(regRes.status).toBe(200);
@@ -540,11 +561,21 @@ describe("push-worker", () => {
     const { queue, env } = createTestEnv({ PUSH_RATE_LIMIT_PER_MIN: "2" });
 
     await handleFetch(
-      makeRequest("/register", { appId: APP_A, deviceId: "dev-1", token: TOKEN_1 }),
+      makeRequest("/register", {
+        appId: APP_A,
+        deviceId: "dev-1",
+        provider: "expo",
+        token: TOKEN_1,
+      }),
       env,
     );
     await handleFetch(
-      makeRequest("/register", { appId: APP_B, deviceId: "dev-1", token: TOKEN_2 }),
+      makeRequest("/register", {
+        appId: APP_B,
+        deviceId: "dev-1",
+        provider: "expo",
+        token: TOKEN_2,
+      }),
       env,
     );
 
@@ -633,7 +664,12 @@ describe("push-worker", () => {
     const { db, queue, env } = createTestEnv();
 
     await handleFetch(
-      makeRequest("/register", { appId: APP_A, deviceId: "dev-1", token: TOKEN_1 }),
+      makeRequest("/register", {
+        appId: APP_A,
+        deviceId: "dev-1",
+        provider: "expo",
+        token: TOKEN_1,
+      }),
       env,
     );
     await handleFetch(
@@ -723,7 +759,12 @@ describe("push-worker", () => {
     const { db, queue, env } = createTestEnv();
 
     await handleFetch(
-      makeRequest("/register", { appId: APP_A, deviceId: "dev-1", token: TOKEN_1 }),
+      makeRequest("/register", {
+        appId: APP_A,
+        deviceId: "dev-1",
+        provider: "expo",
+        token: TOKEN_1,
+      }),
       env,
     );
     await handleFetch(
@@ -760,7 +801,12 @@ describe("push-worker", () => {
 
     // Register original token and queue send.
     await handleFetch(
-      makeRequest("/register", { appId: APP_A, deviceId: "dev-1", token: TOKEN_1 }),
+      makeRequest("/register", {
+        appId: APP_A,
+        deviceId: "dev-1",
+        provider: "expo",
+        token: TOKEN_1,
+      }),
       env,
     );
     await handleFetch(
@@ -781,7 +827,12 @@ describe("push-worker", () => {
 
     // Before the 15-min receipt runs, the device re-registers with a new token.
     await handleFetch(
-      makeRequest("/register", { appId: APP_A, deviceId: "dev-1", token: TOKEN_2 }),
+      makeRequest("/register", {
+        appId: APP_A,
+        deviceId: "dev-1",
+        provider: "expo",
+        token: TOKEN_2,
+      }),
       env,
     );
 
@@ -844,7 +895,12 @@ describe("push-worker", () => {
     const { db, queue, env } = createTestEnv({ EXPO_ACCESS_TOKENS: undefined });
 
     await handleFetch(
-      makeRequest("/register", { appId: APP_B, deviceId: "dev-9", token: TOKEN_2 }),
+      makeRequest("/register", {
+        appId: APP_B,
+        deviceId: "dev-9",
+        provider: "expo",
+        token: TOKEN_2,
+      }),
       env,
     );
     await handleFetch(

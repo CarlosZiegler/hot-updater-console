@@ -1,6 +1,6 @@
-# Private Expo Push Worker
+# Private push Worker
 
-Standalone Cloudflare Worker for private, service-binding-only Expo push notification dispatch backed by D1 (`PUSH_DB`) and Cloudflare Queues (`QUEUE`).
+Standalone Cloudflare Worker for private, service-binding-only APNs and FCM push notification dispatch backed by D1 (`PUSH_DB`) and Cloudflare Queues (`QUEUE`).
 
 ## Architecture & Files
 
@@ -17,7 +17,7 @@ All endpoints require `POST` with a JSON object body (max 16 KiB) over a trusted
 
 | Endpoint | Body | Response |
 | --- | --- | --- |
-| `POST /register` | `{ appId, deviceId, token }` | `200 { ok: true }` |
+| `POST /register` | `{ appId, deviceId, provider, token }` | `200 { ok: true }` |
 | `POST /unregister` | `{ appId, deviceId }` | `200 { ok: true, removed: boolean }` |
 | `POST /send` | `{ appId, deviceId, requestId, title, body }` | `202 { ok: true, id, state: "queued", deduplicated: false }` (or `200` on idempotent replay, `409` on payload mismatch, `404` if unregistered, `429` if rate limited) |
 | `POST /status` | `{ appId }` | `200 { enabled: boolean, devices: number, recent: [{ state, created, id }] }` |
@@ -25,7 +25,7 @@ All endpoints require `POST` with a JSON object body (max 16 KiB) over a trusted
 Validation rules:
 - `appId` and `requestId`: UUID strings.
 - `deviceId`: `1..128` safe identifier characters (`[A-Za-z0-9._:@-]`).
-- `token`: Expo push token (`ExponentPushToken[...]` or `ExpoPushToken[...]`).
+- `token`: Native token for the selected provider.
 - `title` / `body`: non-empty strings bounded below Expo's 4096-byte payload limit.
 - When `PUSH_ENABLED !== "1"`, mutating endpoints return `503` and queued sends do not call Expo; `/status` continues returning `enabled: false`.
 
@@ -36,7 +36,15 @@ Validation rules:
 - **No leakage**: Tokens, titles, bodies, raw Expo error messages (which may echo push tokens), and environment secrets are never logged or returned in HTTP responses.
 - **Per-app isolation**: Registrations, idempotency keys `(appId, requestId)`, rate limits, AAD encryption binding, and optional Expo access tokens are strictly scoped per `appId`.
 
-## Expo Push API Semantics
+## Optional Expo relay
+
+The deployed default is direct delivery only. The Worker checks registrations,
+send jobs and receipts against EXPO_PUSH_APPS, an optional comma-separated
+list of app UUIDs. With no list, the relay is disabled for every project.
+An unavailable native provider never causes a switch to the Expo relay.
+An admin can enable sending once at least one provider has a readable
+configuration. The console checks key format locally. Only an actual
+device test establishes that the provider accepts the credentials.
 
 - **Single-target sends**: `POST https://exp.host/--/api/v2/push/send` with `{ to, title, body }` and optional per-app `Authorization: Bearer <token>` from `EXPO_ACCESS_TOKENS`.
 - **No duplicate retries on ambiguous send failures**: Each send job atomically transitions `queued -> sending` before calling Expo. Network errors, timeouts, HTTP `5xx`, and malformed ticket responses transition to `send_ambiguous` and are acknowledged (`ack`) without retry to avoid submitting the same job twice.
@@ -69,7 +77,7 @@ The daily cleanup removes history after 30 days and clears stale payloads.
 Install the server key only on the application's backend. Authorize the
 signed-in user and check device ownership there. A project server key can
 address any device in its project. Never expose it in the app.
-Collect an Expo token only with consent and send it to your backend.
+Collect a native APNs or FCM token only with consent and send it to your backend.
 Use this server-side helper for the console gateway.
 
 ```ts
@@ -86,12 +94,12 @@ async function push(input: Record<string, unknown>) {
   return response.json()
 }
 
-const { deviceId } = await push({ action: "register", token: expoPushToken })
+const { deviceId } = await push({ action: "register", provider: "apns", token: nativeIosToken })
 const { requestId } = await push({
   action: "send", to: deviceId, title: "Update", body: "Open the app.",
   requestId: crypto.randomUUID(),
 })
-// Check later. The provider receipt is normally requested after 15 minutes.
+// Check later. Native providers respond to the send request directly.
 const receipt = await push({ action: "receipt", requestId })
 // On logout or consent withdrawal
 await push({ action: "unregister", deviceId })
@@ -109,7 +117,7 @@ That route replaces caller content with a fixed message.
 The private /settings route accepts appId and enabled. The private /receipt
 route accepts appId and requestId. Only the console binding should call these
 routes. App servers use the gateway above, which derives the project from
-the key. The default adapter uses Expo tokens. Native providers require separate configuration.
+the key. Register with an explicit provider, either apns or fcm. Configure the provider before enabling the app.
 
 ## Native providers and account delivery
 

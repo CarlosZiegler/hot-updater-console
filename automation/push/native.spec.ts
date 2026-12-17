@@ -1,5 +1,5 @@
 import { afterEach, it, expect, vi } from "vitest";
-import { nativeAvailable, sendNative } from "./native";
+import { nativeState, sendNative } from "./native";
 const message = { title: "Demo", body: "Update" };
 afterEach(() => vi.unstubAllGlobals());
 async function keys(apple: boolean) {
@@ -56,6 +56,12 @@ it("sends a signed APNs alert to the selected sandbox and distinguishes rejectio
     .mockResolvedValueOnce(new Response(null, { status: 200 }))
     .mockResolvedValueOnce(Response.json({ reason: "Unregistered" }, { status: 410 }));
   vi.stubGlobal("fetch", f);
+  expect(await nativeState(raw, app, "apns")).toBe("configured");
+  expect(await nativeState(raw.replace("BEGIN PRIVATE KEY", "INVALID"), app, "apns")).toBe(
+    "invalid",
+  );
+  expect(await nativeState(raw, app, "fcm")).toBe("missing");
+  expect(f).not.toHaveBeenCalled();
   const token = "a".repeat(64);
   expect(await sendNative(raw, app, "apns:" + token, message)).toBe("accepted");
   expect(f.mock.calls[0][0]).toBe("https://api.sandbox.push.apple.com/3/device/" + token);
@@ -87,6 +93,8 @@ it("uses a signed Google assertion and treats an ambiguous submission as final",
     )
     .mockRejectedValueOnce(new Error("network"));
   vi.stubGlobal("fetch", f);
+  expect(await nativeState(raw, app, "fcm")).toBe("configured");
+  expect(f).not.toHaveBeenCalled();
   const token = "fcm:sample-token-123456";
   expect(await sendNative(raw, app, token, message)).toBe("accepted");
   const assertion = f.mock.calls[0][1].body.get("assertion");
@@ -105,7 +113,7 @@ it("uses a signed Google assertion and treats an ambiguous submission as final",
 it("fails closed when the provider belongs to another app", async () => {
   const f = vi.fn();
   vi.stubGlobal("fetch", f);
-  expect(nativeAvailable("{}", "demo", "apns")).toBe(false);
+  expect(await nativeState("{}", "demo", "apns")).toBe("missing");
   expect(await sendNative("{}", "demo", "apns:" + "b".repeat(64), message)).toBe("failed");
   expect(f).not.toHaveBeenCalled();
 });

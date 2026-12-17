@@ -21,6 +21,8 @@ async function dispatch(service: PushService, route: string, data: Record<string
     body: JSON.stringify(data),
   });
 }
+const providerState = (input: unknown) =>
+  input === "invalid" || input === "configured" ? input : "missing";
 export async function pushStatus(env: PushEnv, appId: string) {
   const key = await env.AUTH_DB.prepare("SELECT created_at FROM managed_push_key WHERE app_id=?")
     .bind(appId)
@@ -30,7 +32,8 @@ export async function pushStatus(env: PushEnv, appId: string) {
   try {
     const result = await dispatch(env.PUSH_SERVICE, "status", { appId });
     if (!result.ok) return empty;
-    const { devices, enabled, recent } = (await result.json()) as {
+    const { devices, enabled, recent, providers } = (await result.json()) as {
+      providers?: { apns?: unknown; fcm?: unknown; expo?: unknown };
       devices: number;
       enabled: boolean;
       recent: { state: string; id: string; created: number }[];
@@ -38,6 +41,11 @@ export async function pushStatus(env: PushEnv, appId: string) {
     if (!Number.isSafeInteger(devices) || !Array.isArray(recent)) return empty;
     return {
       connected: true,
+      providers: {
+        apns: providerState(providers?.apns),
+        fcm: providerState(providers?.fcm),
+        expo: providers?.expo === true,
+      },
       enabled: enabled === true,
       devices,
       key,
@@ -179,7 +187,7 @@ export async function serverPush(env: PushEnv, request: Request) {
   const input = { appId, deviceId };
   let result: Response;
   if (action === "register" && typeof token === "string") {
-    const provider = data.provider ?? "expo";
+    const provider = data.provider;
     if (!["expo", "apns", "fcm"].includes(String(provider)) || typeof provider !== "string")
       return response({}, 400);
     result = await dispatch(env.PUSH_SERVICE, action, { ...input, token, provider, subject });

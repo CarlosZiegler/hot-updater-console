@@ -79,9 +79,15 @@ it("allows only explicitly enabled apps and supports generated device IDs, recei
           body: JSON.stringify(data),
         }),
       );
-    const register = { action: "register", token: "ExpoPushToken[abc123]" };
+    const register = { action: "register", provider: "expo", token: "ExpoPushToken[abc123]" };
     expect((await post(first, register)).status).toBe(503);
+    expect((await managePush(gateway, a, "pushEnable", "u", null)).ok).toBe(false);
+    env.EXPO_PUSH_APPS = a;
     await managePush(gateway, a, "pushEnable", "u", null);
+    expect((await post(first, { action: "register", token: register.token })).status).toBe(400);
+    env.EXPO_PUSH_APPS = b;
+    expect((await post(first, register)).status).toBe(403);
+    env.EXPO_PUSH_APPS = a;
     expect((await post(second, register)).status).toBe(503);
     const { deviceId } = (await (await post(first, register)).json()) as { deviceId: string };
     expect(deviceId).toMatch(/^hu_[0-9a-f]{64}$/);

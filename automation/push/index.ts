@@ -1,4 +1,4 @@
-import { nativeAvailable, sendNative } from "./native";
+import { nativeState, sendNative, type ProviderState } from "./native";
 import {
   PushConfigError,
   decryptString,
@@ -22,6 +22,7 @@ export interface Env {
   PUSH_KEY?: string;
   NATIVE_PUSH_PROJECTS?: string;
   EXPO_ACCESS_TOKENS?: string;
+  EXPO_PUSH_APPS?: string;
   PUSH_ENABLED?: string;
   PUSH_PROJECT_CONTROLS?: string;
   PUSH_RATE_LIMIT_PER_MIN?: string;
@@ -37,7 +38,18 @@ export interface StatusRecentItem {
   id: string;
 }
 
+function expoAllowed(env: Env, appId: string) {
+  return env.EXPO_PUSH_APPS?.split(",").some((value) => value.trim() === appId) === true;
+}
+async function providersFor(env: Env, appId: string) {
+  const [apns, fcm] = await Promise.all([
+    nativeState(env.NATIVE_PUSH_PROJECTS, appId, "apns"),
+    nativeState(env.NATIVE_PUSH_PROJECTS, appId, "fcm"),
+  ]);
+  return { apns, fcm, expo: expoAllowed(env, appId) };
+}
 export interface StatusResponse {
+  providers: { apns: ProviderState; fcm: ProviderState; expo: boolean };
   enabled: boolean;
   devices: number;
   recent: StatusRecentItem[];
@@ -92,11 +104,14 @@ async function settings(env: Env, data: Record<string, unknown>) {
     return jsonResponse({ error: "invalid_input" }, 400);
   if (!isEnabled(env) || env.PUSH_PROJECT_CONTROLS === "0")
     return jsonResponse({ error: "service_paused" }, 503);
-  if (data.enabled)
+  if (data.enabled) {
+    const providers = await providersFor(env, appId);
+    if (!providers.expo && providers.apns !== "configured" && providers.fcm !== "configured")
+      return jsonResponse({ error: "provider_unavailable" }, 409);
     await env.PUSH_DB.prepare("INSERT OR IGNORE INTO push_enabled_app VALUES (?)")
       .bind(appId)
       .run();
-  else
+  } else
     await env.PUSH_DB.batch([
       env.PUSH_DB.prepare("DELETE FROM push_enabled_app WHERE app_id=?").bind(appId),
       env.PUSH_DB.prepare(
@@ -140,7 +155,7 @@ function validateToken(value: unknown, provider: unknown): string | null {
   if (provider === "apns" && /^[0-9a-fA-F]{32,512}$/.test(value))
     return "apns:" + value.toLowerCase();
   if (provider === "fcm" && /^[A-Za-z0-9:_-]{16,4096}$/.test(value)) return "fcm:" + value;
-  if (provider !== undefined && provider !== "expo") return null;
+  if (provider !== "expo") return null;
   if (typeof value !== "string" || !isValidExpoPushToken(value)) {
     return null;
   }
@@ -269,9 +284,11 @@ async function handleRegister(body: Record<string, unknown>, env: Env): Promise<
 
   if (
     (body.provider === "fcm" || body.provider === "apns") &&
-    !nativeAvailable(env.NATIVE_PUSH_PROJECTS, appId, body.provider)
+    (await nativeState(env.NATIVE_PUSH_PROJECTS, appId, body.provider)) !== "configured"
   )
     return jsonResponse({ error: "provider_unavailable" }, 503);
+  if (body.provider === "expo" && !expoAllowed(env, appId))
+    return jsonResponse({ error: "provider_disabled" }, 403);
   const subject = await subjectHash(env, appId, body.subject);
   if (body.subject !== undefined && !subject)
     return jsonResponse({ error: "invalid_subject" }, 400);
@@ -515,6 +532,7 @@ async function handleStatus(body: Record<string, unknown>, env: Env): Promise<Re
     .all<{ state: string; created_at: number; request_id: string }>();
 
   const payload: StatusResponse = {
+    providers: await providersFor(env, appId),
     enabled: await allowsSending(env, appId),
     devices: Number(deviceRow?.count ?? 0),
     recent: (recentRows.results ?? []).map((row) => ({
@@ -747,6 +765,18 @@ async function processSendJob(
     message.ack();
     return;
   }
+  if (!expoAllowed(env, job.appId)) {
+    await finalizeSend(
+      env.PUSH_DB,
+      job.appId,
+      job.requestId,
+      "disabled",
+      null,
+      "provider_disabled",
+    );
+    message.ack();
+    return;
+  }
   const accessTokenResult = resolveExpoAccessToken(env.EXPO_ACCESS_TOKENS, job.appId);
   if (!accessTokenResult.ok) {
     await finalizeSend(
@@ -839,7 +869,7 @@ async function processReceiptJob(
   message: Message<QueueJob>,
   env: Env,
 ): Promise<void> {
-  if (!isEnabled(env)) {
+  if (!isEnabled(env) || !expoAllowed(env, job.appId)) {
     message.ack();
     return;
   }

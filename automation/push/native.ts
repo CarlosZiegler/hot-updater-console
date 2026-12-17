@@ -21,14 +21,20 @@ function base64Url(bytes: Uint8Array) {
 function encode(data: unknown) {
   return base64Url(encoder.encode(JSON.stringify(data)));
 }
-async function jwt(pem: string, claims: object, keyId?: string) {
-  const bytes = Uint8Array.from(atob(pem.replace(/-----[A-Z ]+-----|\s/g, "")), (c) =>
-    c.charCodeAt(0),
+async function signingKey(pem: string, apple: boolean) {
+  const match = /^-----BEGIN PRIVATE KEY-----([A-Za-z0-9+/=\s]+)-----END PRIVATE KEY-----$/.exec(
+    pem.trim(),
   );
-  const algorithm = keyId
+  if (!match) throw new Error("Expected a PKCS8 private key");
+  const bytes = Uint8Array.from(atob(match[1].replace(/\s/g, "")), (c) => c.charCodeAt(0));
+  const algorithm = apple
     ? { name: "ECDSA", namedCurve: "P-256", hash: "SHA-256" }
     : { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" };
   const key = await crypto.subtle.importKey("pkcs8", bytes, algorithm, false, ["sign"]);
+  return { key, algorithm };
+}
+async function jwt(pem: string, claims: object, keyId?: string) {
+  const { key, algorithm } = await signingKey(pem, Boolean(keyId));
   const data =
     encode(keyId ? { alg: "ES256", kid: keyId } : { alg: "RS256", typ: "JWT" }) +
     "." +
@@ -45,6 +51,9 @@ function credentials(raw: string | undefined, appId: string): Config {
     return {
       apns:
         a &&
+        typeof a.teamId === "string" &&
+        typeof a.bundleId === "string" &&
+        typeof a.keyId === "string" &&
         typeof a.privateKey === "string" &&
         /^[A-Z0-9]{10}$/.test(a.teamId) &&
         /^[A-Z0-9]{10}$/.test(a.keyId) &&
@@ -54,6 +63,7 @@ function credentials(raw: string | undefined, appId: string): Config {
           : undefined,
       fcm:
         g &&
+        typeof g.projectId === "string" &&
         typeof g.privateKey === "string" &&
         /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(g.projectId) &&
         typeof g.clientEmail === "string" &&
@@ -65,8 +75,24 @@ function credentials(raw: string | undefined, appId: string): Config {
     return {};
   }
 }
-export function nativeAvailable(raw: string | undefined, appId: string, provider: "apns" | "fcm") {
-  return !!credentials(raw, appId)[provider];
+export type ProviderState = "missing" | "invalid" | "configured";
+export async function nativeState(
+  raw: string | undefined,
+  appId: string,
+  provider: "apns" | "fcm",
+): Promise<ProviderState> {
+  if (!raw) return "missing";
+  try {
+    const projects = JSON.parse(raw);
+    if (!projects || typeof projects !== "object" || Array.isArray(projects)) return "invalid";
+    if (projects[appId]?.[provider] === undefined) return "missing";
+    const config = credentials(raw, appId)[provider];
+    if (!config) return "invalid";
+    await signingKey(config.privateKey, provider === "apns");
+    return "configured";
+  } catch {
+    return "invalid";
+  }
 }
 async function authorize(id: string, config: Apple | Google) {
   const now = Math.floor(Date.now() / 1000);
