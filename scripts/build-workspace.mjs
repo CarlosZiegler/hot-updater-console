@@ -52,6 +52,7 @@ try {
     },`,
     ),
   );
+  manifest.scripts["test:type"] = "tsc --noEmit";
   const upstreamVersion = manifest.dependencies[name];
   manifest.dependencies[name] = "file:../" + archive;
   manifest.dependencies["@hot-updater/server"] = version;

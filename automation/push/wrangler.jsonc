@@ -1,0 +1,46 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "push-worker",
+  "main": "index.ts",
+  "compatibility_date": "2026-09-03",
+  // Private service binding only: disable workers.dev, preview URLs, and do not add public routes.
+  // Calling Workers reach this Worker via a Cloudflare service binding:
+  //   "services": [{ "binding": "PUSH_SERVICE", "service": "push-worker" }]
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": {
+    "enabled": true
+  },
+  "triggers":{"crons":["17 2 * * *"]},
+  "vars": {
+    // Set to "1" to enable push operations; any other value keeps the Worker disabled.
+    "PUSH_ENABLED": "0", "PUSH_PROJECT_CONTROLS":"1"
+  },
+  "d1_databases": [
+    {
+      "binding": "PUSH_DB",
+      "database_name": "push-db",
+      "database_id": "REPLACE_WITH_D1_DATABASE_ID",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "queues": {
+    "producers": [
+      {
+        "binding": "QUEUE",
+        "queue": "push-jobs"
+      }
+    ],
+    "consumers": [
+      {
+        "queue": "push-jobs",
+        "max_batch_size": 10,
+        "max_batch_timeout": 5,
+        "max_retries": 3
+      }
+    ]
+  }
+  // Configure secrets via `wrangler secret put` (never commit values):
+  // - PUSH_KEY: base64-encoded 32 random bytes for AES-256-GCM encryption
+  // - EXPO_ACCESS_TOKENS: optional JSON object mapping appId (UUID) -> Expo access token
+}

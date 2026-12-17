@@ -1,0 +1,113 @@
+# Private Expo Push Worker
+
+Standalone Cloudflare Worker for private, service-binding-only Expo push notification dispatch backed by D1 (`PUSH_DB`) and Cloudflare Queues (`QUEUE`).
+
+## Architecture & Files
+
+- `index.ts` — Worker entrypoint (`fetch` and `queue` handlers, validation, idempotency, rate limiting, delivery state machine).
+- `crypto.ts` — AES-256-GCM encryption/decryption using `PUSH_KEY` (base64 32 random bytes) with Additional Authenticated Data (AAD) bound to `appId` and record ID.
+- `expo.ts` — Expo Push API v2 client for single-target `/push/send` and `/push/getReceipts`.
+- `migrations/0001_init.sql` — D1 schema (`push_devices`, `push_deliveries`, `push_rate_limits`).
+- `wrangler.jsonc` — Template Wrangler configuration with no public routes (`workers_dev: false`, `preview_urls: false`).
+- `index.spec.ts` — Focused Vitest suite using mocked D1, Queue, and `fetch`.
+
+## Private Service Binding API
+
+All endpoints require `POST` with a JSON object body (max 16 KiB) over a trusted Cloudflare Service Binding:
+
+| Endpoint | Body | Response |
+| --- | --- | --- |
+| `POST /register` | `{ appId, deviceId, token }` | `200 { ok: true }` |
+| `POST /unregister` | `{ appId, deviceId }` | `200 { ok: true, removed: boolean }` |
+| `POST /send` | `{ appId, deviceId, requestId, title, body }` | `202 { ok: true, id, state: "queued", deduplicated: false }` (or `200` on idempotent replay, `409` on payload mismatch, `404` if unregistered, `429` if rate limited) |
+| `POST /status` | `{ appId }` | `200 { enabled: boolean, devices: number, recent: [{ state, created, id }] }` |
+
+Validation rules:
+- `appId` and `requestId`: UUID strings.
+- `deviceId`: `1..128` safe identifier characters (`[A-Za-z0-9._:@-]`).
+- `token`: Expo push token (`ExponentPushToken[...]` or `ExpoPushToken[...]`).
+- `title` / `body`: non-empty strings bounded below Expo's 4096-byte payload limit.
+- When `PUSH_ENABLED !== "1"`, mutating endpoints return `503` and queued sends do not call Expo; `/status` continues returning `enabled: false`.
+
+## Security & Privacy Guarantees
+
+- **Encrypted at rest**: Device push tokens and queued message payloads are encrypted with AES-256-GCM (`PUSH_KEY`) using random 96-bit IVs and AAD bound to `appId` (plus `deviceId` or `requestId`).
+- **Payload minimization**: Encrypted message payloads (`payload_enc`) are scrubbed to `NULL` immediately after the send attempt completes. Queue messages carry only IDs, never tokens or message content.
+- **No leakage**: Tokens, titles, bodies, raw Expo error messages (which may echo push tokens), and environment secrets are never logged or returned in HTTP responses.
+- **Per-app isolation**: Registrations, idempotency keys `(appId, requestId)`, rate limits, AAD encryption binding, and optional Expo access tokens are strictly scoped per `appId`.
+
+## Expo Push API Semantics
+
+- **Single-target sends**: `POST https://exp.host/--/api/v2/push/send` with `{ to, title, body }` and optional per-app `Authorization: Bearer <token>` from `EXPO_ACCESS_TOKENS`.
+- **No duplicate retries on ambiguous send failures**: Each send job atomically transitions `queued -> sending` before calling Expo. Network errors, timeouts, HTTP `5xx`, and malformed ticket responses transition to `send_ambiguous` and are acknowledged (`ack`) without retry to avoid submitting the same job twice.
+- **Delayed receipt check**: On a successful push ticket (`status: "ok"`), the Worker enqueues a receipt job delayed by 15 minutes (`delaySeconds: 900`) that calls `POST https://exp.host/--/api/v2/push/getReceipts` with `{ ids: [ticketId] }`. Because `getReceipts` is read-only, transient `429`/`5xx`/network failures use bounded retries.
+- **Exact registration invalidation**: `DeviceNotRegistered` (from either the immediate push ticket or the delayed receipt) deletes `push_devices` only where `(app_id, device_id, registration_id)` matches the exact original registration used for that send, preserving any newer re-registration.
+
+## Configuration & Testing
+
+1. Replace `REPLACE_WITH_D1_DATABASE_ID` in `wrangler.jsonc` and apply all migrations to `PUSH_DB`.
+2. Set secrets via `wrangler secret put` (never commit secrets):
+   - `PUSH_KEY`: base64-encoded 32 random bytes.
+   - `EXPO_ACCESS_TOKENS` (optional): JSON object mapping `appId` UUIDs to Expo access tokens.
+3. Set `PUSH_ENABLED` to `"1"` when ready to enable processing.
+4. Type-check and run tests from the host workspace (no extra installs needed):
+   ```sh
+   ../../node_modules/.bin/tsc -p tsconfig.json --noEmit
+   (cd ../.. && pnpm exec vitest run automation/push)
+   ```
+
+## Application integration
+
+Apply both push migrations to a separate D1 database. Create the queue and
+bind the private Worker as PUSH_SERVICE in the console. Keep project controls
+enabled. With PUSH_ENABLED set to "1", new projects still start paused.
+An admin can enable one app under Projects → Push notifications, then
+generate its server key. Rotation invalidates the previous key immediately.
+Pausing cancels queued sends. Requests already in flight cannot be recalled.
+The daily cleanup removes history after 30 days and clears stale payloads.
+
+Install the server key only on the application's backend. Authorize the
+signed-in user and check device ownership there. A project server key can
+address any device in its project. Never expose it in the app.
+Collect an Expo token only with consent and send it to your backend.
+Use this server-side helper for the console gateway.
+
+```ts
+async function push(input: Record<string, unknown>) {
+  const response = await fetch(new URL("/api/auth/push", consoleOrigin), {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: "Bearer " + serverKey,
+    },
+    body: JSON.stringify(input),
+  })
+  if (!response.ok) throw new Error("Push request failed (" + response.status + ")")
+  return response.json()
+}
+
+const { deviceId } = await push({ action: "register", token: expoPushToken })
+const { requestId } = await push({
+  action: "send", to: deviceId, title: "Update", body: "Open the app.",
+  requestId: crypto.randomUUID(),
+})
+// Check later. The provider receipt is normally requested after 15 minutes.
+const receipt = await push({ action: "receipt", requestId })
+// On logout or consent withdrawal
+await push({ action: "unregister", deviceId })
+```
+
+Store one opaque ID per installation and refresh registration on token
+changes. A backend can pass an existing deviceId to replace its token.
+Use one UUID per logical send and persist it before submitting if retrying.
+The service generates a UUID when omitted. A successful send response
+acknowledges the request only. An accepted receipt confirms provider
+acceptance. Neither confirms arrival or a read on the phone.
+The GENERIC_PUSH_ONLY console variable points to the Pomina project ID.
+That route replaces caller content with a fixed message.
+
+The private /settings route accepts appId and enabled. The private /receipt
+route accepts appId and requestId. Only the console binding should call these
+routes. App servers use the gateway above, which derives the project from
+the key. The current delivery adapter requires Expo tokens. It does not
+accept raw APNs or FCM tokens.
