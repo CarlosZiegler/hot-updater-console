@@ -1,4 +1,4 @@
-import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { integer, primaryKey, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
 const id = () => text("id").primaryKey();
 const userId = () =>
@@ -38,6 +38,7 @@ export const account = sqliteTable("account", {
 export const session = sqliteTable("session", {
   id: id(),
   expiresAt: date("expires_at").notNull(),
+  activeOrganizationId: text("active_organization_id"),
   token: text("token").notNull().unique(),
   userId: userId(),
   ipAddress: text("ip_address"),
@@ -51,4 +52,57 @@ export const verification = sqliteTable("verification", {
   value: text("value").notNull(),
   expiresAt: date("expires_at").notNull(),
   ...timestamps(),
+});
+
+export const organization = sqliteTable("organization", {
+  id: id(),
+  name: text("name").notNull(),
+  slug: text("slug").notNull().unique(),
+  logo: text("logo"),
+  createdAt: date("created_at").notNull(),
+  metadata: text("metadata"),
+});
+
+const organizationId = () =>
+  text("organization_id")
+    .notNull()
+    .references(() => organization.id, { onDelete: "cascade" });
+
+export const member = sqliteTable("member", {
+  id: id(),
+  organizationId: organizationId(),
+  userId: userId(),
+  role: text("role").notNull(),
+  createdAt: date("created_at").notNull(),
+});
+
+export const project = sqliteTable("project", {
+  id: id(),
+  organizationId: organizationId(),
+  name: text("name").notNull(),
+  url: text("url").notNull().unique(),
+});
+
+export const projectMember = sqliteTable(
+  "project_member",
+  {
+    organizationId: text("organization_id").notNull(),
+    projectId: text("project_id").notNull(),
+    memberId: text("member_id").notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.projectId, table.memberId] })],
+);
+
+export const invitation = sqliteTable("invitation", {
+  id: id(),
+  organizationId: organizationId(),
+  projectId: text("project_id").notNull(),
+  email: text("email").notNull(),
+  role: text("role").notNull(),
+  status: text("status").notNull(),
+  expiresAt: date("expires_at").notNull(),
+  createdAt: date("created_at").notNull(),
+  inviterId: text("inviter_id")
+    .notNull()
+    .references(() => user.id, { onDelete: "cascade" }),
 });

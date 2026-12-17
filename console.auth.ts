@@ -12,10 +12,13 @@ import {
   type IdentityDatabase,
 } from "./auth/database";
 
+import { loadWorkspace, type HostProject } from "./auth/workspace";
+
 const SESSION_MAX_AGE_SECONDS = 24 * 60 * 60;
 
 type ConsoleRuntimeEnv = {
   HOT_UPDATER_CONSOLE_AUTH_MODE?: unknown;
+  HOT_UPDATER_CONSOLE_PROJECT_ID?: unknown;
   AUTH_DB?: D1Database;
   BETTER_AUTH_SECRET?: unknown;
   BETTER_AUTH_URL?: unknown;
@@ -37,6 +40,7 @@ type CloudflareRequest = Request & {
 
 type ConsoleAuthSettings = {
   database?: IdentityDatabase;
+  host?: HostProject;
   allowedEmails: ReadonlySet<string>;
   allowedEmailDomains: ReadonlySet<string>;
   baseURL: string;
@@ -216,21 +220,32 @@ export const resolveConsoleAuthSettings = (
   }
 
   const mode = env.HOT_UPDATER_CONSOLE_AUTH_MODE ?? "cookie";
-  if (mode !== "cookie" && mode !== "d1") {
+  if (mode !== "cookie" && mode !== "d1" && mode !== "organization") {
     throw new Error("Unknown HOT_UPDATER_CONSOLE_AUTH_MODE.");
   }
-  if (mode === "d1" && typeof env.AUTH_DB?.prepare !== "function") {
+  if (mode !== "cookie" && typeof env.AUTH_DB?.prepare !== "function") {
     throw new Error("Persistent console authentication requires an AUTH_DB binding.");
   }
   if (mode === "cookie" && env.AUTH_DB) {
     throw new Error("Set HOT_UPDATER_CONSOLE_AUTH_MODE when binding AUTH_DB.");
   }
 
+  const database = env.AUTH_DB ? createIdentityDatabase(env.AUTH_DB) : undefined;
+  const baseURL = parseBaseURL(env.BETTER_AUTH_URL);
+  const currentProjectId = readString(env.HOT_UPDATER_CONSOLE_PROJECT_ID);
+  if (mode === "organization" && (!currentProjectId || !baseURL.startsWith("https://"))) {
+    throw new Error("Organization access requires HOT_UPDATER_CONSOLE_PROJECT_ID and HTTPS.");
+  }
+  if (currentProjectId && mode !== "organization") {
+    throw new Error("A console project requires organization access.");
+  }
+
   return {
-    database: env.AUTH_DB ? createIdentityDatabase(env.AUTH_DB) : undefined,
+    database,
+    host: database && currentProjectId ? { database, currentProjectId, baseURL } : undefined,
     allowedEmails,
     allowedEmailDomains,
-    baseURL: parseBaseURL(env.BETTER_AUTH_URL),
+    baseURL,
     providers,
     secret,
     socialProviders,
@@ -316,11 +331,21 @@ const consoleAuth = {
   async getAccess(request: Request) {
     const { auth, settings } = getAuth(request);
     const session = await auth.api.getSession({ headers: request.headers });
-    return toConsoleAccess(
+    const access = toConsoleAccess(
       session,
       settings.allowedEmails,
       settings.allowedEmailDomains,
     );
+    if (!settings.host || !session || access.status !== "authorized") {
+      return access;
+    }
+    const workspace = new URL(request.url).origin === settings.baseURL
+      ? await loadWorkspace(settings.host, session.user.id)
+      : null;
+    if (!workspace) {
+      return { status: "forbidden", principal: access.principal };
+    }
+    return { status: "authorized", principal: { ...access.principal, workspace } };
   },
   async getProviders(request: Request) {
     return resolveConsoleAuthSettings(getConsoleRuntimeEnv(request)).providers;

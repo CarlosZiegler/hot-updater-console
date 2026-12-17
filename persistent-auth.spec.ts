@@ -11,7 +11,7 @@ describe("D1 authentication", () => {
   });
 
   it("checks the database and verified email on every request", async () => {
-    const { db, dispose } = await openLocalDatabase();
+    const { db, dispose } = await openLocalDatabase("0002_organizations");
     try {
       const cookie = await testSession(db, "operator");
       const access = (env = {}) => consoleAuth.getAccess(requestFor(db, cookie, env));

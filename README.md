@@ -120,6 +120,9 @@ account linking and exposes only the OAuth and session routes the console uses.
 To return to cookie sessions, remove the binding and mode together and rotate
 `BETTER_AUTH_SECRET` to invalidate old cookies.
 
+To require project membership in addition to the allowlist, follow
+[Organization access](auth/README.md).
+
 ## Verification
 
 ```bash
