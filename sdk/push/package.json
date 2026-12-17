@@ -1,6 +1,6 @@
 {
   "name": "@zietec/push",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "files": [
     "dist",
@@ -29,11 +29,19 @@
     "./native": {
       "types": "./native.d.ts",
       "default": "./native.js"
+    },
+    "./react-native": {
+      "types": "./dist/react-native.d.ts",
+      "default": "./dist/react-native.js"
+    },
+    "./web": {
+      "types": "./dist/web.d.ts",
+      "default": "./dist/web.js"
     }
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
-    "prepack": "npm run build"
+    "build": "pnpm -C ../.. exec tsc -p sdk/push/tsconfig.json",
+    "prepack": "pnpm run build"
   },
   "peerDependencies": {
     "expo-crypto": "*",

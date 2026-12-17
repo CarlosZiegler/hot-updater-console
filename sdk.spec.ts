@@ -1,5 +1,7 @@
 import { it, expect, vi } from "vitest";
 import { createMobilePush, type Installation, type MobileBindings } from "./sdk/push/src/mobile";
+import { createReactNativePush, type ReactNativeBindings } from "./sdk/push/src/react-native";
+import { createWebPush } from "./sdk/push/src/web";
 import { createPush } from "./sdk/push/src/server";
 
 function fixture() {
@@ -130,4 +132,172 @@ it("rejects Expo enrollment by default even if a mobile client submits an Expo t
     }),
   ).rejects.toThrow("Invalid registration");
   expect(transport).not.toHaveBeenCalled();
+});
+
+it.each(["apns", "fcm"] as const)(
+  "enrolls and rotates %s through a standalone native host",
+  async (provider) => {
+    const { bindings, sync, store } = fixture();
+    const options = { projectId: "studio", sync, onError: vi.fn() };
+    const remove = vi.fn();
+    let rotated!: (token: string) => void;
+    const host: ReactNativeBindings = {
+      read: bindings.read,
+      write: bindings.write,
+      uuid: bindings.uuid,
+      canNotify: bindings.canNotify,
+      foreground: bindings.foreground,
+      provider,
+      getToken: vi.fn(async () => "first-token"),
+      listen: (callback) => {
+        rotated = callback;
+        return { remove };
+      },
+    };
+    const enrollment = createReactNativePush(options, host);
+    await enrollment.start();
+    const deviceId = await enrollment.getDeviceId();
+    expect([...store]).toEqual([["hu.push.studio", deviceId]]);
+    expect(sync).toHaveBeenLastCalledWith({
+      action: "register",
+      deviceId,
+      provider,
+      token: "first-token",
+    });
+    rotated("second-token");
+    await vi.waitFor(() =>
+      expect(sync).toHaveBeenLastCalledWith({
+        action: "register",
+        deviceId,
+        provider,
+        token: "second-token",
+      }),
+    );
+    expect(host.getToken).toHaveBeenCalledTimes(1);
+    await enrollment.unregister();
+    expect(remove).toHaveBeenCalledOnce();
+    rotated("stale");
+    await enrollment.refresh();
+    expect(sync).toHaveBeenCalledTimes(3);
+    expect(sync).toHaveBeenLastCalledWith({ action: "unregister", deviceId });
+    expect(() => createReactNativePush(options, { ...host, provider: "expo" as "apns" })).toThrow(
+      "Invalid native provider",
+    );
+  },
+);
+
+it("does not fetch tokens after stop invalidates a pending permission check", async () => {
+  const { bindings, start, sync } = fixture();
+  const push = start();
+  bindings.nativeToken = vi.fn(bindings.nativeToken);
+  bindings.canNotify = async () => {
+    push.stop();
+    return true;
+  };
+  await push.start();
+  expect(bindings.nativeToken).not.toHaveBeenCalled();
+  expect(sync).not.toHaveBeenCalled();
+});
+
+it("withdraws an existing installation when permission changes during token lookup", async () => {
+  const { bindings, start, sync } = fixture();
+  const push = start();
+  await push.start();
+  const deviceId = await push.getDeviceId();
+  bindings.nativeToken = async () => {
+    bindings.canNotify = async () => false;
+    return { type: "ios", data: "revoked" };
+  };
+  await push.refresh();
+  expect(sync).toHaveBeenCalledTimes(2);
+  expect(sync).toHaveBeenLastCalledWith({ action: "unregister", deviceId });
+  push.stop();
+});
+
+it("drains in-flight registration before logout", async () => {
+  const { start, sync } = fixture();
+  const push = start();
+  let release!: () => void;
+  sync.mockImplementationOnce(
+    () =>
+      new Promise<void>((done) => {
+        release = done;
+      }),
+  );
+  const registration = push.start();
+  await vi.waitFor(() => expect(sync).toHaveBeenCalledOnce());
+  const logout = push.unregister();
+  expect(sync).toHaveBeenCalledOnce();
+  release();
+  await Promise.all([registration, logout]);
+  expect(sync.mock.calls.map(([input]) => input.action)).toEqual(["register", "unregister"]);
+});
+
+it("refuses web enrollment in unsupported contexts", () => {
+  expect(() =>
+    createWebPush({
+      projectId: "studio",
+      sync: vi.fn(),
+      onError: vi.fn(),
+      getToken: vi.fn(),
+    }),
+  ).toThrow("secure browser");
+});
+
+it("refreshes FCM in visible pages and only stores an installation ID", async () => {
+  const values = new Map<string, string>();
+  const notification = { permission: "default" };
+  const page = Object.assign(new EventTarget(), { visibilityState: "hidden" });
+  vi.stubGlobal("document", page);
+  vi.stubGlobal("window", {
+    crypto,
+    Notification: notification,
+    isSecureContext: true,
+    localStorage: {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        values.set(key, value);
+      },
+    },
+  });
+  try {
+    const { sync } = fixture();
+    const getToken = vi.fn(async () => "first-token");
+    const enrollment = createWebPush({ projectId: "site", sync, onError: vi.fn(), getToken });
+    await enrollment.start();
+    expect(getToken).not.toHaveBeenCalled();
+    expect(sync).not.toHaveBeenCalled();
+    notification.permission = "granted";
+    await enrollment.refresh();
+    const deviceId = await enrollment.getDeviceId();
+    expect([...values]).toEqual([["hu.push.site", deviceId]]);
+    expect(sync).toHaveBeenLastCalledWith({
+      action: "register",
+      deviceId,
+      provider: "fcm",
+      token: "first-token",
+    });
+    getToken.mockResolvedValue("rotated");
+    page.dispatchEvent(new Event("visibilitychange"));
+    page.visibilityState = "visible";
+    page.dispatchEvent(new Event("visibilitychange"));
+    await vi.waitFor(() => expect(sync).toHaveBeenCalledTimes(2));
+    expect(getToken).toHaveBeenCalledTimes(2);
+    expect(sync).toHaveBeenLastCalledWith({
+      action: "register",
+      deviceId,
+      provider: "fcm",
+      token: "rotated",
+    });
+    notification.permission = "denied";
+    await enrollment.refresh();
+    expect(sync).toHaveBeenLastCalledWith({ action: "unregister", deviceId });
+    enrollment.stop();
+    notification.permission = "granted";
+    page.dispatchEvent(new Event("visibilitychange"));
+    await enrollment.refresh();
+    expect(getToken).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
