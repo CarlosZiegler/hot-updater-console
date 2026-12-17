@@ -17,6 +17,7 @@ import { loadWorkspace, type HostProject } from "./auth/workspace";
 const SESSION_MAX_AGE_SECONDS = 24 * 60 * 60;
 
 type ConsoleRuntimeEnv = {
+  HOT_UPDATER_CONSOLE_SIGN_IN?: unknown;
   HOT_UPDATER_CONSOLE_AUTH_MODE?: unknown;
   HOT_UPDATER_CONSOLE_PROJECT_ID?: unknown;
   AUTH_DB?: D1Database;
@@ -39,6 +40,7 @@ type CloudflareRequest = Request & {
 };
 
 type ConsoleAuthSettings = {
+  passwordEnabled: boolean;
   database?: IdentityDatabase;
   host?: HostProject;
   allowedEmails: ReadonlySet<string>;
@@ -205,7 +207,15 @@ export const resolveConsoleAuthSettings = (
       scope: ["user:email"],
     };
   }
-  if (providers.length === 0) {
+  const signIn = env.HOT_UPDATER_CONSOLE_SIGN_IN ?? "oauth";
+  if (signIn !== "oauth" && signIn !== "password") {
+    throw new Error("Unknown HOT_UPDATER_CONSOLE_SIGN_IN.");
+  }
+  const passwordEnabled = signIn === "password";
+  if (passwordEnabled && (providers.length || env.HOT_UPDATER_CONSOLE_AUTH_MODE !== "organization")) {
+    throw new Error("Password sign-in requires organization mode without OAuth.");
+  }
+  if (!passwordEnabled && providers.length === 0) {
     throw new Error("Configure at least one Google or GitHub OAuth provider.");
   }
 
@@ -241,6 +251,7 @@ export const resolveConsoleAuthSettings = (
   }
 
   return {
+    passwordEnabled,
     database,
     host: database && currentProjectId ? { database, currentProjectId, baseURL } : undefined,
     allowedEmails,
@@ -279,6 +290,14 @@ export const createBetterAuthOptions = (
     },
     expiresIn: SESSION_MAX_AGE_SECONDS,
   },
+  ...(settings.passwordEnabled ? {
+    emailAndPassword: {
+      enabled: true,
+      disableSignUp: true,
+      requireEmailVerification: true,
+    },
+    rateLimit: { enabled: true, storage: "database" as const },
+  } : {}),
   socialProviders: settings.socialProviders,
   trustedOrigins: [settings.baseURL],
 });
@@ -359,6 +378,9 @@ const consoleAuth = {
     }
     return { status: "authorized", principal: { ...access.principal, workspace } };
   },
+  isPasswordEnabled(request: Request) {
+    return resolveConsoleAuthSettings(getConsoleRuntimeEnv(request)).passwordEnabled;
+  },
   async getProviders(request: Request) {
     return resolveConsoleAuthSettings(getConsoleRuntimeEnv(request)).providers;
   },
@@ -367,6 +389,12 @@ const consoleAuth = {
     const url = new URL(request.url);
     if (settings.host && url.origin !== settings.baseURL) {
       return new Response("Forbidden", { status: 403 });
+    }
+    if (settings.passwordEnabled && url.pathname === "/api/auth/sign-in/email") {
+      if (request.method !== "POST" || request.headers.get("origin") !== settings.baseURL) {
+        return new Response("Forbidden", { status: 403 });
+      }
+      return auth.handler(request);
     }
     if (!settings.database || signInPaths.has(url.pathname)) {
       return auth.handler(request);
@@ -386,6 +414,6 @@ const consoleAuth = {
     }
     return auth.handler(request);
   },
-} satisfies ConsoleAuthAdapter;
+} satisfies ConsoleAuthAdapter & { isPasswordEnabled(request: Request): boolean };
 
 export default consoleAuth;

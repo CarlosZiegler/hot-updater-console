@@ -87,3 +87,36 @@ describe("Organization access", () => {
     }
   });
 });
+
+describe("Provisioned password sign-in", () => {
+  it("only accepts explicit organization configuration and keeps registration closed", async () => {
+    const { db, dispose } = await openLocalDatabase("0002_organizations", "0003_rate_limit");
+    try {
+      const mode = {
+        HOT_UPDATER_CONSOLE_SIGN_IN: "password",
+        GOOGLE_CLIENT_ID: undefined,
+        GOOGLE_CLIENT_SECRET: undefined,
+      };
+      expect(() => resolveConsoleAuthSettings({ ...testEnv, ...mode, AUTH_DB: db })).toThrow("organization");
+      expect(() => resolveConsoleAuthSettings({
+        ...testEnv, ...host, AUTH_DB: db, HOT_UPDATER_CONSOLE_SIGN_IN: "password",
+      })).toThrow("without OAuth");
+      const post = (path: string, env = { ...host, ...mode }) =>
+        requestFor(db, "", env, path, { email: "operator@example.com", password: "example-only" });
+      const login = "/api/auth/sign-in/email";
+      expect(consoleAuth.isPasswordEnabled(post(login))).toBe(true);
+      expect((await consoleAuth.handle(post("/api/auth/sign-up/email"))).status).toBe(404);
+      expect((await consoleAuth.handle(requestFor(db, "", host, login, {}))).status).toBe(404);
+      const wrongOrigin = post(login);
+      wrongOrigin.headers.set("origin", "https://other.example.com");
+      expect((await consoleAuth.handle(wrongOrigin)).status).toBe(403);
+      const unknown = post(login);
+      unknown.headers.set("x-forwarded-for", "192.0.2.1");
+      expect((await consoleAuth.handle(unknown)).status).toBe(401);
+      const row = await db.prepare("SELECT count FROM rate_limit").first<{ count: number }>();
+      expect(row?.count).toBe(1);
+    } finally {
+      await dispose();
+    }
+  });
+});

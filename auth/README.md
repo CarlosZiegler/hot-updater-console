@@ -82,3 +82,17 @@ receive additional grants through the database procedure above.
 D1 runs the Better Auth acceptance and grant writes sequentially. If the
 grant write fails, the new ordinary member has no project access. Inspect the
 accepted invitation, verify the member, then insert the missing grant directly.
+
+## Isolated preview sign-in
+
+For isolated previews without a registered OAuth client, the workspace build
+supports `HOT_UPDATER_CONSOLE_SIGN_IN=password`. Set organization mode, apply
+all migrations including the rate limit table and omit both OAuth providers.
+Use a dedicated preview database and a separate signing secret per host.
+Use a provisioned test identity with a randomly generated password hashed by
+Better Auth, a verified test address on the allowlist and explicit membership.
+Never mark an external email address verified without verifying its owner.
+There is no public registration or password reset endpoint. Rotate the test
+password and delete that user's sessions when changing operators. Omit the
+sign-in option for the default OAuth flow. The published console package
+does not include the preview form.
