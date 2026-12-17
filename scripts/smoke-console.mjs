@@ -109,12 +109,13 @@ try {
 
   const resource = fork ? "artifacts" : "bundles";
   const download = await server.fetch(`http://localhost/api/${resource}/nonexistent/download`);
+  await download.arrayBuffer();
   assert.equal(download.status, 401, "Downloads authorize before reading storage.");
 
   for (const [name, method] of [
     ["getChannels_createServerFn_handler", "GET"],
-    ["createChannel_createServerFn_handler", "POST"],
     ...(fork ? [["getBuildOverview_createServerFn_handler", "GET"]] : []),
+    ["createChannel_createServerFn_handler", "POST"],
   ]) {
     const id = functions[name];
     assert(id, `Missing server function: ${name}`);
