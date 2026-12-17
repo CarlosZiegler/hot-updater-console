@@ -51,7 +51,10 @@ describe("Organization access", () => {
       expect(await access(owner, { BETTER_AUTH_URL: "https://other.example.com" })).toMatchObject({
         status: "forbidden",
       });
-      expect(await access(outsider)).toMatchObject({ status: "forbidden" });
+      expect(await access(outsider)).toMatchObject({
+        status: "forbidden",
+        principal: { requiresProjectAccess: true },
+      });
       expect(await access(operator)).toMatchObject({ status: "forbidden" });
       await expect(
         db.prepare("INSERT INTO project_member VALUES ('a', 'atlas', 'three')").run(),

@@ -352,7 +352,10 @@ const consoleAuth = {
       ? await loadWorkspace(settings.host, session.user.id)
       : null;
     if (!workspace) {
-      return { status: "forbidden", principal: access.principal };
+      return {
+        status: "forbidden",
+        principal: { ...access.principal, requiresProjectAccess: true },
+      };
     }
     return { status: "authorized", principal: { ...access.principal, workspace } };
   },
