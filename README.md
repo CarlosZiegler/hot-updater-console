@@ -14,6 +14,32 @@ The console reads and writes the backend's database directly. Upgrade the
 backend's `@hot-updater/*` packages first, then move the console to the
 version published with them.
 
+## Test the workspace console
+
+On the integration branch, use the matching `zietec` checkout of
+[Hot Updater](https://github.com/CarlosZiegler/hot-updater/tree/zietec).
+The normal build still uses the published UI for upstream compatibility.
+The optional workspace build includes the project switcher, member management,
+build overview and comparison tools.
+
+```bash
+# From the Hot Updater monorepo
+pnpm install --frozen-lockfile
+pnpm exec nx run-many --target=build --projects=@hot-updater/console --parallel=2
+
+# From this host repository, with the two checkouts side by side
+pnpm build:workspace ../hot-updater
+```
+
+This checks the two forks together locally. It packs the UI, installs the
+matching server and Cloudflare adapter in a disposable directory, checks
+Worker types and tests the compiled sign-in page and protected endpoints.
+It generates a temporary lockfile for the local archive. Pass an optional
+second path to a new directory to retain the test output and resolved lockfile.
+The build uses placeholder bindings and never deploys. Do not route production
+traffic to the test output. See [organization access](auth/README.md) for
+identity migration, operator permissions and the separate project bindings.
+
 ## Deploy
 
 Follow the [Console deployment guide](https://github.com/gronxb/hot-updater/blob/main/docs/content/docs/%28latest%29/guides/console-deployment/index.mdx) to connect
