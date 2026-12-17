@@ -18,13 +18,20 @@ export default defineConsoleConfig((request) => {
     HOT_UPDATER_CONSOLE_AUTH_MODE?: string;
     HOT_UPDATER_OVERVIEW_SNAPSHOT?: string;
     HOT_UPDATER_APPLE_RELEASE?: string;
+    HOT_UPDATER_CONSOLE_PROJECT_ID?: string;
+    RELEASE_DB?: Env["DB"];
   };
+  const project = preview.HOT_UPDATER_CONSOLE_PROJECT_ID;
+  const releases = preview.RELEASE_DB;
+  const organization = preview.HOT_UPDATER_CONSOLE_AUTH_MODE === "organization";
+  const appleRelease = organization && project && releases
+    ? () => releases.prepare("SELECT summary FROM apple_release WHERE project_id = ?")
+        .bind(project).first<string>("summary")
+    : preview.HOT_UPDATER_APPLE_RELEASE;
   return {
-    ...(preview.HOT_UPDATER_CONSOLE_AUTH_MODE === "organization" && preview.HOT_UPDATER_OVERVIEW_SNAPSHOT
+    ...(organization && preview.HOT_UPDATER_OVERVIEW_SNAPSHOT
       ? { console: { overviewSnapshot: preview.HOT_UPDATER_OVERVIEW_SNAPSHOT } }
-      : preview.HOT_UPDATER_APPLE_RELEASE
-        ? { console: { appleRelease: preview.HOT_UPDATER_APPLE_RELEASE } }
-        : {}),
+      : appleRelease ? { console: { appleRelease } } : {}),
     database: d1Database(env.DB),
     storage: r2Storage({
       bucket: env.BUCKET,
