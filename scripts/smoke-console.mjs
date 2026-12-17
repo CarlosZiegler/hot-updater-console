@@ -102,6 +102,14 @@ try {
   assert.match(html, /Sign in to manage OTA bundles/);
   assert.match(html, /Continue with GitHub/);
   assert.match(html, /Continue with Google/);
+  if (fork && runtime === "cloudflare") {
+    const css = html.match(/href="(\/assets\/styles-[\w-]+\.css)"/)?.[1];
+    assert(css, "Missing stylesheet in the server HTML.");
+    const stylesheet = await server.fetch(origin + css);
+    assert.equal(stylesheet.status, 200, "The client stylesheet must be published.");
+    assert.match(stylesheet.headers.get("content-type") ?? "", /^text\/css/);
+    await stylesheet.arrayBuffer();
+  }
 
   const session = await server.fetch("http://localhost/api/auth/get-session");
   assert.equal(session.status, 200);

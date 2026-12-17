@@ -31,6 +31,7 @@ try {
     "vite.config.ts",
     "pnpm-lock.yaml",
     "scripts/smoke-console.mjs",
+    "scripts/sync-workspace-styles.mjs",
   ]) {
     await cp(join(host, file), join(workspace, file), { recursive: true });
   }
@@ -68,6 +69,7 @@ try {
   run(workspace, "cf:typegen");
   run(workspace, "test:type");
   run(workspace, "build:cloudflare");
+  run(workspace, "exec", "node", "scripts/sync-workspace-styles.mjs");
   run(workspace, "exec", "node", "scripts/smoke-console.mjs", "cloudflare", "--workspace");
   if (destination) {
     const output = resolve(destination);
