@@ -105,3 +105,15 @@ from the snapshot CLI's `overview` command for this project only. This
 replaces Overview history while the binding exists. Fingerprint groups are
 local aliases. The native registry, artifacts, submissions and OTA data are
 never imported. Remove the binding and redeploy to show live history.
+
+### Show an Apple release alongside live builds
+
+For a console whose operators can see the same apps, set the optional
+Worker secret `HOT_UPDATER_APPLE_RELEASE` to a JSON object with `app`
+(the display name) and `apple` (only the Apple section of the matching
+CLI overview export). The card shows the check time. Refresh the secret
+after a new submission or testing change. Keep keys, tester data and
+the full CLI report off the Worker. Only use this on a host where every
+authorized operator may see that release. A project preview with an
+overview snapshot uses its own data instead. Leave both settings unset
+to show just the live registry.
