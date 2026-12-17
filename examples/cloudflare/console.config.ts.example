@@ -14,7 +14,14 @@ export default defineConsoleConfig((request) => {
     );
   }
 
+  const preview = env as Env & {
+    HOT_UPDATER_CONSOLE_AUTH_MODE?: string;
+    HOT_UPDATER_OVERVIEW_SNAPSHOT?: string;
+  };
   return {
+    ...(preview.HOT_UPDATER_CONSOLE_AUTH_MODE === "organization" && preview.HOT_UPDATER_OVERVIEW_SNAPSHOT
+      ? { console: { overviewSnapshot: preview.HOT_UPDATER_OVERVIEW_SNAPSHOT } }
+      : {}),
     database: d1Database(env.DB),
     storage: r2Storage({
       bucket: env.BUCKET,

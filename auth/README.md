@@ -96,3 +96,12 @@ There is no public registration or password reset endpoint. Rotate the test
 password and delete that user's sessions when changing operators. Omit the
 sign-in option for the default OAuth flow. The published console package
 does not include the preview form.
+
+## Previewing historical builds
+
+The workspace Cloudflare example accepts a private
+`HOT_UPDATER_OVERVIEW_SNAPSHOT` binding in organization mode. Use the JSON
+from the snapshot CLI's `overview` command for this project only. This
+replaces Overview history while the binding exists. Fingerprint groups are
+local aliases. The native registry, artifacts, submissions and OTA data are
+never imported. Remove the binding and redeploy to show live history.
