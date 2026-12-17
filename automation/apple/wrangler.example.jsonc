@@ -1,0 +1,22 @@
+{
+  "name": "apple-release-sync-example",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-09-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "triggers": { "crons": ["*/15 * * * *"] },
+  "vars": {
+    "APPLE_APP_ID": "1234567890",
+    "PROJECT_ID": "example-app",
+    "APP_NAME": "Example"
+  },
+  "d1_databases": [
+    {
+      "binding": "RELEASE_DB",
+      "database_name": "example-release-db",
+      "database_id": "REPLACE_WITH_RELEASE_DB_ID",
+      "migrations_dir": "migrations",
+      "migrations_table": "apple_event_migrations"
+    }
+  ]
+}
