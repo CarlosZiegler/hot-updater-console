@@ -3,11 +3,23 @@ import type {
   ConsoleAuthAdapter,
   ConsoleAuthProvider,
 } from "@hot-updater/console";
+import type { D1Database } from "@cloudflare/workers-types";
 import { betterAuth, type BetterAuthOptions } from "better-auth";
+
+import {
+  createIdentityDatabase,
+  persistentAuthOptions,
+  type IdentityDatabase,
+} from "./auth/database";
+import { allowsOrganizationRequest, projectOrganizations } from "./auth/organizations";
+import { loadWorkspace, type HostProject } from "./auth/workspace";
 
 const SESSION_MAX_AGE_SECONDS = 24 * 60 * 60;
 
 type ConsoleRuntimeEnv = {
+  HOT_UPDATER_CONSOLE_AUTH_MODE?: unknown;
+  HOT_UPDATER_CONSOLE_PROJECT_ID?: unknown;
+  AUTH_DB?: D1Database;
   BETTER_AUTH_SECRET?: unknown;
   BETTER_AUTH_URL?: unknown;
   GITHUB_CLIENT_ID?: unknown;
@@ -27,6 +39,8 @@ type CloudflareRequest = Request & {
 };
 
 type ConsoleAuthSettings = {
+  database?: IdentityDatabase;
+  host?: HostProject;
   allowedEmails: ReadonlySet<string>;
   allowedEmailDomains: ReadonlySet<string>;
   baseURL: string;
@@ -205,10 +219,33 @@ export const resolveConsoleAuthSettings = (
     );
   }
 
+  const mode = env.HOT_UPDATER_CONSOLE_AUTH_MODE ?? "cookie";
+  if (mode !== "cookie" && mode !== "d1" && mode !== "organization") {
+    throw new Error("Unknown HOT_UPDATER_CONSOLE_AUTH_MODE.");
+  }
+  if (mode !== "cookie" && typeof env.AUTH_DB?.prepare !== "function") {
+    throw new Error("Persistent console authentication requires an AUTH_DB binding.");
+  }
+  if (mode === "cookie" && env.AUTH_DB) {
+    throw new Error("Set HOT_UPDATER_CONSOLE_AUTH_MODE when binding AUTH_DB.");
+  }
+
+  const database = env.AUTH_DB ? createIdentityDatabase(env.AUTH_DB) : undefined;
+  const baseURL = parseBaseURL(env.BETTER_AUTH_URL);
+  const currentProjectId = readString(env.HOT_UPDATER_CONSOLE_PROJECT_ID);
+  if (mode === "organization" && (!currentProjectId || !baseURL.startsWith("https://"))) {
+    throw new Error("Organization access requires HOT_UPDATER_CONSOLE_PROJECT_ID and HTTPS.");
+  }
+  if (currentProjectId && mode !== "organization") {
+    throw new Error("A console project requires organization access.");
+  }
+
   return {
+    database,
+    host: database && currentProjectId ? { database, currentProjectId, baseURL } : undefined,
     allowedEmails,
     allowedEmailDomains,
-    baseURL: parseBaseURL(env.BETTER_AUTH_URL),
+    baseURL,
     providers,
     secret,
     socialProviders,
@@ -218,16 +255,21 @@ export const resolveConsoleAuthSettings = (
 export const createBetterAuthOptions = (
   settings: ConsoleAuthSettings,
 ): BetterAuthOptions => ({
-  account: {
-    storeAccountCookie: true,
-    storeStateStrategy: "cookie",
-  },
+  ...(settings.database
+    ? persistentAuthOptions(settings.database)
+    : {
+        account: {
+          storeAccountCookie: true,
+          storeStateStrategy: "cookie" as const,
+        },
+      }),
+  plugins: settings.host ? [projectOrganizations(settings.host)] : [],
   appName: "Hot Updater Console",
   basePath: "/api/auth",
   baseURL: settings.baseURL,
   secret: settings.secret,
   session: {
-    cookieCache: {
+    cookieCache: settings.database ? { enabled: false } : {
       enabled: true,
       maxAge: SESSION_MAX_AGE_SECONDS,
       refreshCache: true,
@@ -240,6 +282,17 @@ export const createBetterAuthOptions = (
   socialProviders: settings.socialProviders,
   trustedOrigins: [settings.baseURL],
 });
+
+const allowsEmail = (
+  email: string,
+  allowedEmails: ReadonlySet<string>,
+  allowedEmailDomains: ReadonlySet<string>,
+) => {
+  const normalizedEmail = email.trim().toLowerCase();
+  const emailDomain = /^[^@\s]+@([^@\s]+)$/u.exec(normalizedEmail)?.[1];
+  return allowedEmails.has(normalizedEmail) ||
+    (emailDomain !== undefined && allowedEmailDomains.has(emailDomain));
+};
 
 export const toConsoleAccess = (
   session: ConsoleSession | null,
@@ -255,13 +308,10 @@ export const toConsoleAccess = (
     image: session.user.image,
     name: session.user.name,
   };
-  const normalizedEmail = session.user.email.trim().toLowerCase();
-  const emailDomain = /^[^@\s]+@([^@\s]+)$/u.exec(normalizedEmail)?.[1];
-  const isAllowed =
-    allowedEmails.has(normalizedEmail) ||
-    (emailDomain !== undefined && allowedEmailDomains.has(emailDomain));
-
-  if (session.user.emailVerified !== true || !isAllowed) {
+  if (
+    session.user.emailVerified !== true ||
+    !allowsEmail(session.user.email, allowedEmails, allowedEmailDomains)
+  ) {
     return { principal, status: "forbidden" };
   }
 
@@ -276,21 +326,62 @@ const getAuth = (request: Request) => {
   };
 };
 
+// Persistent accounts need only the OAuth and session endpoints the console uses.
+const signInPaths = new Set([
+  "/api/auth/sign-in/social",
+  "/api/auth/callback/google",
+  "/api/auth/callback/github",
+  "/api/auth/get-session",
+  "/api/auth/sign-out",
+  "/api/auth/error",
+]);
+
 const consoleAuth = {
   async getAccess(request: Request) {
     const { auth, settings } = getAuth(request);
     const session = await auth.api.getSession({ headers: request.headers });
-    return toConsoleAccess(
+    const access = toConsoleAccess(
       session,
       settings.allowedEmails,
       settings.allowedEmailDomains,
     );
+    if (!settings.host || !session || access.status !== "authorized") {
+      return access;
+    }
+    const workspace = new URL(request.url).origin === settings.baseURL
+      ? await loadWorkspace(settings.host, session.user.id)
+      : null;
+    if (!workspace) {
+      return { status: "forbidden", principal: access.principal };
+    }
+    return { status: "authorized", principal: { ...access.principal, workspace } };
   },
   async getProviders(request: Request) {
     return resolveConsoleAuthSettings(getConsoleRuntimeEnv(request)).providers;
   },
   async handle(request: Request) {
-    return getAuth(request).auth.handler(request);
+    const { auth, settings } = getAuth(request);
+    const url = new URL(request.url);
+    if (settings.host && url.origin !== settings.baseURL) {
+      return new Response("Forbidden", { status: 403 });
+    }
+    if (!settings.database || signInPaths.has(url.pathname)) {
+      return auth.handler(request);
+    }
+    if (!settings.host || !url.pathname.startsWith("/api/auth/organization/")) {
+      return new Response("Not found", { status: 404 });
+    }
+    const session = await auth.api.getSession({ headers: request.headers });
+    const allowed = (email: string) =>
+      allowsEmail(email, settings.allowedEmails, settings.allowedEmailDomains);
+    if (
+      !session?.user.emailVerified ||
+      !allowed(session.user.email) ||
+      !(await allowsOrganizationRequest(request, settings.host, session.user.id, allowed))
+    ) {
+      return new Response("Forbidden", { status: 403 });
+    }
+    return auth.handler(request);
   },
 } satisfies ConsoleAuthAdapter;
 

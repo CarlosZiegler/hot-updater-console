@@ -88,10 +88,40 @@ uses the verification status of the email returned by its provider. Email-domain
 access does not check GitHub organization membership. Existing sessions require
 one new sign-in when upgrading to this verification policy.
 
-OAuth state and 24-hour sessions use encrypted cookies,
+By default, OAuth state and 24-hour sessions use encrypted cookies,
 without a separate auth database. Every protected read, write, and download
 checks access before connecting to the backend. Keep server credentials and
 mobile signing private keys out of browser code and version control.
+
+### Optional D1 sessions on Cloudflare
+
+To persist users and sessions, add a separate D1 binding to your console
+Worker. Keep the existing backend database and bucket unchanged.
+
+```json
+{
+  "binding": "AUTH_DB",
+  "database_name": "console-identity",
+  "database_id": "<your identity database ID>",
+  "migrations_dir": "auth/migrations"
+}
+```
+
+Add the object to `d1_databases` in your root `wrangler.jsonc`. Apply the SQL
+with `pnpm exec wrangler d1 migrations apply AUTH_DB --local` for local tests.
+Before enabling this on a deployed Worker, apply the same migrations to its
+dedicated identity database and set `HOT_UPDATER_CONSOLE_AUTH_MODE=d1`.
+Configure the same verified email or domain allowlist as before.
+
+Operators sign in again when switching modes. Drizzle reads each session from
+D1 on every protected request. Removing a session blocks the next request.
+Persistent mode encrypts provider access and refresh tokens, disables automatic
+account linking and exposes only the OAuth and session routes the console uses.
+To return to cookie sessions, remove the binding and mode together and rotate
+`BETTER_AUTH_SECRET` to invalidate old cookies.
+
+To require project membership in addition to the allowlist, follow
+[Organization access](auth/README.md).
 
 ## Verification
 
