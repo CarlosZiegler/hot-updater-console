@@ -3,11 +3,20 @@ import type {
   ConsoleAuthAdapter,
   ConsoleAuthProvider,
 } from "@hot-updater/console";
+import type { D1Database } from "@cloudflare/workers-types";
 import { betterAuth, type BetterAuthOptions } from "better-auth";
+
+import {
+  createIdentityDatabase,
+  persistentAuthOptions,
+  type IdentityDatabase,
+} from "./auth/database";
 
 const SESSION_MAX_AGE_SECONDS = 24 * 60 * 60;
 
 type ConsoleRuntimeEnv = {
+  HOT_UPDATER_CONSOLE_AUTH_MODE?: unknown;
+  AUTH_DB?: D1Database;
   BETTER_AUTH_SECRET?: unknown;
   BETTER_AUTH_URL?: unknown;
   GITHUB_CLIENT_ID?: unknown;
@@ -27,6 +36,7 @@ type CloudflareRequest = Request & {
 };
 
 type ConsoleAuthSettings = {
+  database?: IdentityDatabase;
   allowedEmails: ReadonlySet<string>;
   allowedEmailDomains: ReadonlySet<string>;
   baseURL: string;
@@ -205,7 +215,19 @@ export const resolveConsoleAuthSettings = (
     );
   }
 
+  const mode = env.HOT_UPDATER_CONSOLE_AUTH_MODE ?? "cookie";
+  if (mode !== "cookie" && mode !== "d1") {
+    throw new Error("Unknown HOT_UPDATER_CONSOLE_AUTH_MODE.");
+  }
+  if (mode === "d1" && typeof env.AUTH_DB?.prepare !== "function") {
+    throw new Error("Persistent console authentication requires an AUTH_DB binding.");
+  }
+  if (mode === "cookie" && env.AUTH_DB) {
+    throw new Error("Set HOT_UPDATER_CONSOLE_AUTH_MODE when binding AUTH_DB.");
+  }
+
   return {
+    database: env.AUTH_DB ? createIdentityDatabase(env.AUTH_DB) : undefined,
     allowedEmails,
     allowedEmailDomains,
     baseURL: parseBaseURL(env.BETTER_AUTH_URL),
@@ -218,16 +240,20 @@ export const resolveConsoleAuthSettings = (
 export const createBetterAuthOptions = (
   settings: ConsoleAuthSettings,
 ): BetterAuthOptions => ({
-  account: {
-    storeAccountCookie: true,
-    storeStateStrategy: "cookie",
-  },
+  ...(settings.database
+    ? persistentAuthOptions(settings.database)
+    : {
+        account: {
+          storeAccountCookie: true,
+          storeStateStrategy: "cookie" as const,
+        },
+      }),
   appName: "Hot Updater Console",
   basePath: "/api/auth",
   baseURL: settings.baseURL,
   secret: settings.secret,
   session: {
-    cookieCache: {
+    cookieCache: settings.database ? { enabled: false } : {
       enabled: true,
       maxAge: SESSION_MAX_AGE_SECONDS,
       refreshCache: true,
@@ -276,6 +302,16 @@ const getAuth = (request: Request) => {
   };
 };
 
+// Persistent accounts need only the OAuth and session endpoints the console uses.
+const signInPaths = new Set([
+  "/api/auth/sign-in/social",
+  "/api/auth/callback/google",
+  "/api/auth/callback/github",
+  "/api/auth/get-session",
+  "/api/auth/sign-out",
+  "/api/auth/error",
+]);
+
 const consoleAuth = {
   async getAccess(request: Request) {
     const { auth, settings } = getAuth(request);
@@ -290,7 +326,11 @@ const consoleAuth = {
     return resolveConsoleAuthSettings(getConsoleRuntimeEnv(request)).providers;
   },
   async handle(request: Request) {
-    return getAuth(request).auth.handler(request);
+    const { auth, settings } = getAuth(request);
+    if (settings.database && !signInPaths.has(new URL(request.url).pathname)) {
+      return new Response("Not found", { status: 404 });
+    }
+    return auth.handler(request);
   },
 } satisfies ConsoleAuthAdapter;
 
