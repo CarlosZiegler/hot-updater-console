@@ -117,3 +117,33 @@ the full CLI report off the Worker. Only use this on a host where every
 authorized operator may see that release. A project preview with an
 overview snapshot uses its own data instead. Leave both settings unset
 to show just the live registry.
+
+### First GitHub owner
+
+GitHub appears first when both providers are configured. For GitHub-only
+login, configure just the GitHub OAuth client and the console allowlist.
+Switching from cookies to persistent sessions requires a new sign-in.
+
+On a new organization, an operator can install `auth/github-owner.sql`
+in the identity database after the normal migrations, then provision the
+organization and its project. Before the first sign-in, insert exactly one
+row into `pending_github_owner` with the organization ID, the verified
+operator's numeric GitHub ID as text and their verified, allowlisted email.
+Check the account and its ID independently before provisioning. The trigger
+checks both values on GitHub account creation and only enrolls the owner
+when the organization has no members. The record is consumed on success.
+Do not pre-create users or assign email verification by hand. For existing
+accounts, follow the explicit owner procedure above.
+
+Every invitation still requires an allowlisted address. A console that
+shares one backend across apps must be represented by one shared project.
+Its members can manage **all** apps on that backend.
+
+### Scheduled Apple feed
+
+Bind a separate `RELEASE_DB` D1 database and apply `releases/migrations`
+to it. In organization mode the workspace host retrieves the row for its
+configured project at request time. This takes precedence over the static
+Apple secret. Preview snapshots retain their own history. Each project
+displays one release summary. Use the local Apple sync command in the
+companion CLI to publish it. The Worker needs no Apple credentials.

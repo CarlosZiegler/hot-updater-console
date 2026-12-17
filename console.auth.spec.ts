@@ -43,7 +43,7 @@ describe("resolveConsoleAuthSettings", () => {
         " Owner@Example.com,operator@example.com ",
     });
 
-    expect(settings.providers).toEqual(["google", "github"]);
+    expect(settings.providers).toEqual(["github", "google"]);
     expect([...settings.allowedEmails]).toEqual([
       "owner@example.com",
       "operator@example.com",

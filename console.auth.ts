@@ -201,7 +201,7 @@ export const resolveConsoleAuthSettings = (
     };
   }
   if (github) {
-    providers.push("github");
+    providers.unshift("github");
     socialProviders.github = {
       ...github,
       scope: ["user:email"],
