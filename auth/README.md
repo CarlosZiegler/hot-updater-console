@@ -49,3 +49,36 @@ VALUES ('demo', 'atlas', 'existing-member');
 Test both an authorized and an unrelated account before routing traffic.
 For rollback, keep organization checks enabled or take the console offline.
 Switching to allowlist-only mode would grant every allowed address full access.
+
+## Project invitations
+
+Owners and admins can invite a verified, allowlisted address. Every invitation
+grants the ordinary member role for the organization and operator access to the
+originating project only. The server attaches the project ID. It never trusts a
+browser to pick a backend, a higher role or a different organization.
+
+The console should send the following requests to the current HTTPS origin.
+POST requests require the same origin and a JSON body. There is no email
+delivery service in this example. Share the link privately with the recipient.
+
+| Action | Method and path under `/api/auth/organization` | Input |
+| --- | --- | --- |
+| List organization members | GET `/list-members` | `?organizationId=demo` |
+| List organization invitations | GET `/list-invitations` | `?organizationId=demo` |
+| Invite a project operator | POST `/invite-member` | `{"organizationId":"demo","email":"operator@example.com","role":"member"}` |
+| Cancel a project invitation | POST `/cancel-invitation` | `{"invitationId":"…"}` |
+| Accept an invitation | POST `/accept-invitation` | `{"invitationId":"…"}` |
+| Remove an ordinary member from the organization | POST `/remove-member` | `{"organizationId":"demo","memberIdOrEmail":"…"}` |
+
+Filter the invitation list by `projectId` when showing project invitations.
+Link to `/?invitationId=<encoded invitation ID>` on that project's origin.
+The recipient signs in before accepting. A different account, an unverified
+address or a different project cannot accept the link.
+
+Removing a member revokes access to **all projects in that organization**.
+For a single project, remove the grant instead. Already enrolled members can
+receive additional grants through the database procedure above.
+
+D1 runs the Better Auth acceptance and grant writes sequentially. If the
+grant write fails, the new ordinary member has no project access. Inspect the
+accepted invitation, verify the member, then insert the missing grant directly.

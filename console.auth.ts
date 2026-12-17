@@ -11,7 +11,7 @@ import {
   persistentAuthOptions,
   type IdentityDatabase,
 } from "./auth/database";
-
+import { allowsOrganizationRequest, projectOrganizations } from "./auth/organizations";
 import { loadWorkspace, type HostProject } from "./auth/workspace";
 
 const SESSION_MAX_AGE_SECONDS = 24 * 60 * 60;
@@ -263,6 +263,7 @@ export const createBetterAuthOptions = (
           storeStateStrategy: "cookie" as const,
         },
       }),
+  plugins: settings.host ? [projectOrganizations(settings.host)] : [],
   appName: "Hot Updater Console",
   basePath: "/api/auth",
   baseURL: settings.baseURL,
@@ -282,6 +283,17 @@ export const createBetterAuthOptions = (
   trustedOrigins: [settings.baseURL],
 });
 
+const allowsEmail = (
+  email: string,
+  allowedEmails: ReadonlySet<string>,
+  allowedEmailDomains: ReadonlySet<string>,
+) => {
+  const normalizedEmail = email.trim().toLowerCase();
+  const emailDomain = /^[^@\s]+@([^@\s]+)$/u.exec(normalizedEmail)?.[1];
+  return allowedEmails.has(normalizedEmail) ||
+    (emailDomain !== undefined && allowedEmailDomains.has(emailDomain));
+};
+
 export const toConsoleAccess = (
   session: ConsoleSession | null,
   allowedEmails: ReadonlySet<string>,
@@ -296,13 +308,10 @@ export const toConsoleAccess = (
     image: session.user.image,
     name: session.user.name,
   };
-  const normalizedEmail = session.user.email.trim().toLowerCase();
-  const emailDomain = /^[^@\s]+@([^@\s]+)$/u.exec(normalizedEmail)?.[1];
-  const isAllowed =
-    allowedEmails.has(normalizedEmail) ||
-    (emailDomain !== undefined && allowedEmailDomains.has(emailDomain));
-
-  if (session.user.emailVerified !== true || !isAllowed) {
+  if (
+    session.user.emailVerified !== true ||
+    !allowsEmail(session.user.email, allowedEmails, allowedEmailDomains)
+  ) {
     return { principal, status: "forbidden" };
   }
 
@@ -352,8 +361,25 @@ const consoleAuth = {
   },
   async handle(request: Request) {
     const { auth, settings } = getAuth(request);
-    if (settings.database && !signInPaths.has(new URL(request.url).pathname)) {
+    const url = new URL(request.url);
+    if (settings.host && url.origin !== settings.baseURL) {
+      return new Response("Forbidden", { status: 403 });
+    }
+    if (!settings.database || signInPaths.has(url.pathname)) {
+      return auth.handler(request);
+    }
+    if (!settings.host || !url.pathname.startsWith("/api/auth/organization/")) {
       return new Response("Not found", { status: 404 });
+    }
+    const session = await auth.api.getSession({ headers: request.headers });
+    const allowed = (email: string) =>
+      allowsEmail(email, settings.allowedEmails, settings.allowedEmailDomains);
+    if (
+      !session?.user.emailVerified ||
+      !allowed(session.user.email) ||
+      !(await allowsOrganizationRequest(request, settings.host, session.user.id, allowed))
+    ) {
+      return new Response("Forbidden", { status: 403 });
     }
     return auth.handler(request);
   },
