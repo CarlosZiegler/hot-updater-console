@@ -147,3 +147,34 @@ configured project at request time. This takes precedence over the static
 Apple secret. Preview snapshots retain their own history. Each project
 displays one release summary. Use the local Apple sync command in the
 companion CLI to publish it. The Worker needs no Apple credentials.
+
+### Managed projects on a shared installation
+
+Build the companion console fork using the workspace build script. Apply the
+identity migrations through 0006 to AUTH_DB. Set HOT_UPDATER_MANAGED_APPS to
+"1" on the organization host whose project ID is "shared". Keep the owner
+allowlist. Set PROJECT_VAULT_KEY to a secret containing 32 random bytes in
+base64. Preserve that key on subsequent deployments. Changing it without a
+migration makes existing sealed values unreadable.
+
+Open /projects to create a project, copy its CLI command and invite a verified
+GitHub account by email. Share the generated invitation link with that person.
+The invitation is accepted explicitly by the matching signed-in account.
+A managed invitation never grants membership of the shared backend.
+Only allowlisted organization owners and admins have access to its global
+tools. The older organization invitation API is disabled on this host.
+Invited users outside the allowlist can use only the managed project routes.
+
+Each project has its own grants, history, activity, public variables, sealed
+configuration and optional [push service](../automation/push/README.md).
+Creating a project does not provision OTA storage, move old bundles or add
+release credentials to the CLI. Build history is a projection populated by
+an operator. Never infer ownership from a version string. MANAGED_APPLE_PROJECT
+can identify the one managed Pomina project allowed to read the existing
+shared Pomina release summary. Leave APPLE_EVENTS_ENABLED unset until the
+separate webhook service is configured.
+
+Pair the CLI only from a terminal you control. The eight-hour session replaces
+previous pairings and can be revoked under Projects. Public variables require
+the EXPO_PUBLIC_ prefix. Sealed values cannot be downloaded by the CLI.
+This version continues to use locally provisioned signing and release adapters.

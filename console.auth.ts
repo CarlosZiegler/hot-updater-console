@@ -1,8 +1,5 @@
-import type {
-  ConsoleAccess,
-  ConsoleAuthAdapter,
-  ConsoleAuthProvider,
-} from "@hot-updater/console";
+import { serverPush, type PushService } from "./auth/push";
+import type { ConsoleAccess, ConsoleAuthAdapter, ConsoleAuthProvider } from "@hot-updater/console";
 import type { D1Database } from "@cloudflare/workers-types";
 import { betterAuth, type BetterAuthOptions } from "better-auth";
 
@@ -11,16 +8,25 @@ import {
   persistentAuthOptions,
   type IdentityDatabase,
 } from "./auth/database";
+import { appOperations } from "./auth/operations";
+import { appError, getAppContext, handleApps, type AppContext } from "./auth/apps";
 import { allowsOrganizationRequest, projectOrganizations } from "./auth/organizations";
 import { loadWorkspace, type HostProject } from "./auth/workspace";
 
 const SESSION_MAX_AGE_SECONDS = 24 * 60 * 60;
 
 type ConsoleRuntimeEnv = {
+  HOT_UPDATER_MANAGED_APPS?: unknown;
   HOT_UPDATER_CONSOLE_SIGN_IN?: unknown;
   HOT_UPDATER_CONSOLE_AUTH_MODE?: unknown;
   HOT_UPDATER_CONSOLE_PROJECT_ID?: unknown;
   AUTH_DB?: D1Database;
+  RELEASE_DB?: D1Database;
+  PROJECT_VAULT_KEY?: string;
+  APPLE_EVENTS_ENABLED?: string;
+  MANAGED_APPLE_PROJECT?: string;
+  GENERIC_PUSH_ONLY?: string;
+  PUSH_SERVICE?: PushService;
   BETTER_AUTH_SECRET?: unknown;
   BETTER_AUTH_URL?: unknown;
   GITHUB_CLIENT_ID?: unknown;
@@ -96,12 +102,9 @@ const parseBaseURL = (value: unknown) => {
   }
 
   const isLocalHTTP =
-    url.protocol === "http:" &&
-    (url.hostname === "localhost" || url.hostname === "127.0.0.1");
+    url.protocol === "http:" && (url.hostname === "localhost" || url.hostname === "127.0.0.1");
   if (url.protocol !== "https:" && !isLocalHTTP) {
-    throw new Error(
-      "BETTER_AUTH_URL must use HTTPS outside localhost development.",
-    );
+    throw new Error("BETTER_AUTH_URL must use HTTPS outside localhost development.");
   }
 
   return url.origin;
@@ -117,9 +120,7 @@ const parseAllowedEmails = (value: unknown) => {
 
   for (const email of emails) {
     if (email.includes("*") || !/^[^@\s]+@[^@\s]+$/u.test(email)) {
-      throw new Error(
-        "HOT_UPDATER_CONSOLE_ALLOWED_EMAILS must contain full email addresses only.",
-      );
+      throw new Error("HOT_UPDATER_CONSOLE_ALLOWED_EMAILS must contain full email addresses only.");
     }
   }
 
@@ -139,9 +140,7 @@ const parseAllowedEmailDomains = (value: unknown) => {
     if (
       domain.length > 253 ||
       labels.length < 2 ||
-      labels.some(
-        (label) => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(label),
-      )
+      labels.some((label) => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(label))
     ) {
       throw new Error(
         "HOT_UPDATER_CONSOLE_ALLOWED_EMAIL_DOMAINS must contain domain names only (e.g. example.com), without @ or wildcards.",
@@ -152,26 +151,19 @@ const parseAllowedEmailDomains = (value: unknown) => {
   return domains;
 };
 
-const parseProvider = (
-  env: ConsoleRuntimeEnv,
-  provider: ConsoleAuthProvider,
-) => {
+const parseProvider = (env: ConsoleRuntimeEnv, provider: ConsoleAuthProvider) => {
   const prefix = provider === "google" ? "GOOGLE" : "GITHUB";
   const clientId = readString(env[`${prefix}_CLIENT_ID`]);
   const clientSecret = readString(env[`${prefix}_CLIENT_SECRET`]);
 
   if (Boolean(clientId) !== Boolean(clientSecret)) {
-    throw new Error(
-      `${prefix}_CLIENT_ID and ${prefix}_CLIENT_SECRET must be configured together.`,
-    );
+    throw new Error(`${prefix}_CLIENT_ID and ${prefix}_CLIENT_SECRET must be configured together.`);
   }
 
   return clientId && clientSecret ? { clientId, clientSecret } : null;
 };
 
-export const resolveConsoleAuthSettings = (
-  env: ConsoleRuntimeEnv,
-): ConsoleAuthSettings => {
+export const resolveConsoleAuthSettings = (env: ConsoleRuntimeEnv): ConsoleAuthSettings => {
   const secret = readString(env.BETTER_AUTH_SECRET);
   if (!secret || secret.length < 32) {
     throw new Error("BETTER_AUTH_SECRET must contain at least 32 characters.");
@@ -187,15 +179,12 @@ export const resolveConsoleAuthSettings = (
     socialProviders.google = {
       ...google,
       mapProfileToUser(profile) {
-        const emailDomain = /^[^@\s]+@([^@\s]+)$/u.exec(
-          profile.email.trim().toLowerCase(),
-        )?.[1];
+        const emailDomain = /^[^@\s]+@([^@\s]+)$/u.exec(profile.email.trim().toLowerCase())?.[1];
         return {
           emailVerified:
             profile.email_verified === true &&
             emailDomain !== undefined &&
-            (emailDomain === "gmail.com" ||
-              emailDomain === profile.hd?.toLowerCase()),
+            (emailDomain === "gmail.com" || emailDomain === profile.hd?.toLowerCase()),
         };
       },
     };
@@ -212,7 +201,10 @@ export const resolveConsoleAuthSettings = (
     throw new Error("Unknown HOT_UPDATER_CONSOLE_SIGN_IN.");
   }
   const passwordEnabled = signIn === "password";
-  if (passwordEnabled && (providers.length || env.HOT_UPDATER_CONSOLE_AUTH_MODE !== "organization")) {
+  if (
+    passwordEnabled &&
+    (providers.length || env.HOT_UPDATER_CONSOLE_AUTH_MODE !== "organization")
+  ) {
     throw new Error("Password sign-in requires organization mode without OAuth.");
   }
   if (!passwordEnabled && providers.length === 0) {
@@ -263,9 +255,7 @@ export const resolveConsoleAuthSettings = (
   };
 };
 
-export const createBetterAuthOptions = (
-  settings: ConsoleAuthSettings,
-): BetterAuthOptions => ({
+export const createBetterAuthOptions = (settings: ConsoleAuthSettings): BetterAuthOptions => ({
   ...(settings.database
     ? persistentAuthOptions(settings.database)
     : {
@@ -280,24 +270,28 @@ export const createBetterAuthOptions = (
   baseURL: settings.baseURL,
   secret: settings.secret,
   session: {
-    cookieCache: settings.database ? { enabled: false } : {
-      enabled: true,
-      maxAge: SESSION_MAX_AGE_SECONDS,
-      refreshCache: true,
-      strategy: "jwe",
-      // Re-authenticate sessions created before Google's hosted-domain check.
-      version: "2",
-    },
+    cookieCache: settings.database
+      ? { enabled: false }
+      : {
+          enabled: true,
+          maxAge: SESSION_MAX_AGE_SECONDS,
+          refreshCache: true,
+          strategy: "jwe",
+          // Re-authenticate sessions created before Google's hosted-domain check.
+          version: "2",
+        },
     expiresIn: SESSION_MAX_AGE_SECONDS,
   },
-  ...(settings.passwordEnabled ? {
-    emailAndPassword: {
-      enabled: true,
-      disableSignUp: true,
-      requireEmailVerification: true,
-    },
-    rateLimit: { enabled: true, storage: "database" as const },
-  } : {}),
+  ...(settings.passwordEnabled
+    ? {
+        emailAndPassword: {
+          enabled: true,
+          disableSignUp: true,
+          requireEmailVerification: true,
+        },
+        rateLimit: { enabled: true, storage: "database" as const },
+      }
+    : {}),
   socialProviders: settings.socialProviders,
   trustedOrigins: [settings.baseURL],
 });
@@ -309,8 +303,10 @@ const allowsEmail = (
 ) => {
   const normalizedEmail = email.trim().toLowerCase();
   const emailDomain = /^[^@\s]+@([^@\s]+)$/u.exec(normalizedEmail)?.[1];
-  return allowedEmails.has(normalizedEmail) ||
-    (emailDomain !== undefined && allowedEmailDomains.has(emailDomain));
+  return (
+    allowedEmails.has(normalizedEmail) ||
+    (emailDomain !== undefined && allowedEmailDomains.has(emailDomain))
+  );
 };
 
 export const toConsoleAccess = (
@@ -345,6 +341,39 @@ const getAuth = (request: Request) => {
   };
 };
 
+const managedRequest = async (request: Request): Promise<AppContext | Response> => {
+  const env = getConsoleRuntimeEnv(request);
+  if (env.HOT_UPDATER_MANAGED_APPS !== "1" || !env.AUTH_DB) return appError(404);
+  const { auth, settings } = getAuth(request);
+  if (settings.host?.currentProjectId !== "shared") return appError(404);
+  if (new URL(request.url).origin !== settings.baseURL) return appError(403);
+  if (
+    request.method !== "GET" &&
+    (request.headers.get("origin") !== settings.baseURL ||
+      request.headers.get("content-type")?.split(";")[0] !== "application/json")
+  )
+    return appError(403);
+
+  const session = await auth.api.getSession({ headers: request.headers });
+  if (!session) return appError(401);
+  if (!session.user.emailVerified) return appError(403);
+  if (!allowsEmail(session.user.email, settings.allowedEmails, settings.allowedEmailDomains)) {
+    const github = await env.AUTH_DB.prepare(
+      "SELECT 1 FROM account WHERE user_id = ? AND provider_id = 'github'",
+    )
+      .bind(session.user.id)
+      .first();
+    if (!github || !settings.providers.includes("github")) return appError(403);
+  }
+  return (await getAppContext(env.AUTH_DB, settings.baseURL, session.user.id)) ?? appError(403);
+};
+
+// Call lookupApp for the specific app and minimum role on every operation.
+export const getManagedAppContext = async (request: Request): Promise<AppContext | null> => {
+  const context = await managedRequest(request);
+  return context instanceof Response ? null : context;
+};
+
 // Persistent accounts need only the OAuth and session endpoints the console uses.
 const signInPaths = new Set([
   "/api/auth/sign-in/social",
@@ -359,24 +388,36 @@ const consoleAuth = {
   async getAccess(request: Request) {
     const { auth, settings } = getAuth(request);
     const session = await auth.api.getSession({ headers: request.headers });
-    const access = toConsoleAccess(
-      session,
-      settings.allowedEmails,
-      settings.allowedEmailDomains,
-    );
+    const managed =
+      settings.host?.currentProjectId === "shared" &&
+      getConsoleRuntimeEnv(request).HOT_UPDATER_MANAGED_APPS === "1";
+    const access = toConsoleAccess(session, settings.allowedEmails, settings.allowedEmailDomains);
     if (!settings.host || !session || access.status !== "authorized") {
-      return access;
+      return managed && access.status === "forbidden"
+        ? { ...access, principal: { ...access.principal, managedApps: true } }
+        : access;
     }
-    const workspace = new URL(request.url).origin === settings.baseURL
-      ? await loadWorkspace(settings.host, session.user.id)
-      : null;
-    if (!workspace) {
+    const workspace =
+      new URL(request.url).origin === settings.baseURL
+        ? await loadWorkspace(settings.host, session.user.id)
+        : null;
+    if (!workspace || (managed && !workspace.canManageMembers)) {
       return {
         status: "forbidden",
-        principal: { ...access.principal, requiresProjectAccess: true },
+        principal: {
+          ...access.principal,
+          requiresProjectAccess: true,
+          ...(managed ? { managedApps: true } : {}),
+        },
       };
     }
-    return { status: "authorized", principal: { ...access.principal, workspace } };
+    return {
+      status: "authorized",
+      principal: {
+        ...access.principal,
+        workspace: managed ? { ...workspace, managedApps: true } : workspace,
+      },
+    };
   },
   isPasswordEnabled(request: Request) {
     return resolveConsoleAuthSettings(getConsoleRuntimeEnv(request)).passwordEnabled;
@@ -385,8 +426,49 @@ const consoleAuth = {
     return resolveConsoleAuthSettings(getConsoleRuntimeEnv(request)).providers;
   },
   async handle(request: Request) {
-    const { auth, settings } = getAuth(request);
     const url = new URL(request.url);
+    if (url.pathname === "/api/auth/operations" || url.pathname === "/api/auth/push") {
+      const env = getConsoleRuntimeEnv(request);
+      if (env.HOT_UPDATER_MANAGED_APPS !== "1" || !env.AUTH_DB) return appError(404);
+      const { settings } = getAuth(request);
+      if (settings.host?.currentProjectId !== "shared") return appError(404);
+      try {
+        if (url.origin !== settings.baseURL) return appError(403);
+        if (url.pathname === "/api/auth/push")
+          return await serverPush(
+            {
+              AUTH_DB: env.AUTH_DB,
+              PUSH_SERVICE: env.PUSH_SERVICE,
+              GENERIC_PUSH_ONLY: env.GENERIC_PUSH_ONLY,
+            },
+            request,
+          );
+        return await appOperations(
+          request,
+          {
+            AUTH_DB: env.AUTH_DB,
+            RELEASE_DB: env.RELEASE_DB,
+            PUSH_SERVICE: env.PUSH_SERVICE,
+            MANAGED_APPLE_PROJECT: env.MANAGED_APPLE_PROJECT,
+            APPLE_EVENTS_ENABLED: env.APPLE_EVENTS_ENABLED,
+            PROJECT_VAULT_KEY: env.PROJECT_VAULT_KEY,
+          },
+          settings.baseURL,
+          () => getManagedAppContext(request),
+        );
+      } catch {
+        return appError(503);
+      }
+    }
+    if (url.pathname === "/api/auth/apps") {
+      try {
+        const context = await managedRequest(request);
+        return context instanceof Response ? context : await handleApps(request, context);
+      } catch {
+        return appError(503);
+      }
+    }
+    const { auth, settings } = getAuth(request);
     if (settings.host && url.origin !== settings.baseURL) {
       return new Response("Forbidden", { status: 403 });
     }
@@ -399,6 +481,12 @@ const consoleAuth = {
     if (!settings.database || signInPaths.has(url.pathname)) {
       return auth.handler(request);
     }
+    if (
+      settings.host?.currentProjectId === "shared" &&
+      getConsoleRuntimeEnv(request).HOT_UPDATER_MANAGED_APPS === "1" &&
+      url.pathname.startsWith("/api/auth/organization/")
+    )
+      return appError(404);
     if (!settings.host || !url.pathname.startsWith("/api/auth/organization/")) {
       return new Response("Not found", { status: 404 });
     }
