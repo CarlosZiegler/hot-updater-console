@@ -118,3 +118,16 @@ it("uses the authenticated user and drops fields supplied by the device", async 
   ).rejects.toThrow();
   expect(calls).toHaveLength(1);
 });
+it("rejects Expo enrollment by default even if a mobile client submits an Expo token", async () => {
+  const transport = vi.fn();
+  const push = createPush({ key: "hu_push_" + "b".repeat(64), transport });
+  await expect(
+    push.sync("user", {
+      action: "register",
+      provider: "expo",
+      token: "ExpoPushToken[test]",
+      deviceId: "hu_" + crypto.randomUUID(),
+    }),
+  ).rejects.toThrow("Invalid registration");
+  expect(transport).not.toHaveBeenCalled();
+});

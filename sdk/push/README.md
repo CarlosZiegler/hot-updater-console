@@ -5,11 +5,10 @@ Install the packed private package on both sides. From the repository root, inst
 ## App
 
 ```ts
-import { createExpoPush } from "@zietec/push/expo"
+import { createNativePush } from "@zietec/push/native"
 
-const enrollment = createExpoPush({
+const enrollment = createNativePush({
   projectId: "atlas-production",
-  mode: "native",
   async sync(input) {
     await authenticatedApi.syncInstallation(input)
   },
@@ -21,8 +20,9 @@ await enrollment.start()
 Start one instance per signed-in session after the user opts in to remote
 notifications. Use a separate public project identifier per environment.
 In native mode iOS registers an APNs token and Android registers an FCM
-token. For the Expo delivery service use mode "expo" and pass easProjectId
-with the actual EAS UUID. Native mode never requests an Expo push token.
+token. The native entry point never requests an Expo push token or an EAS UUID.
+The optional Expo relay requires an explicitly allowlisted project on the Worker,
+allowExpo on the server and createExpoPush with mode "expo" and easProjectId.
 
 The app owns permission prompts, Android channel setup, presentation,
 notification actions and scheduling. Local reminders work independently.

@@ -15,10 +15,12 @@ export function createPush({
   key,
   origin = "https://updates-console.zietec.dev",
   transport = fetch,
+  allowExpo = false,
 }: {
   key: string;
   origin?: string;
   transport?: typeof fetch;
+  allowExpo?: boolean;
 }) {
   if (
     !/^hu_push_[a-f0-9]{64}$/.test(key) ||
@@ -53,7 +55,11 @@ export function createPush({
       if (
         action !== "register" ||
         typeof input.token !== "string" ||
-        !["apns", "fcm", "expo"].includes(input.provider)
+        !(
+          input.provider === "apns" ||
+          input.provider === "fcm" ||
+          (allowExpo && input.provider === "expo")
+        )
       )
         throw new Error("Invalid registration");
       return request<{ deviceId: string }>({

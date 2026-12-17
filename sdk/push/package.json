@@ -1,12 +1,15 @@
 {
   "name": "@zietec/push",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "files": [
     "dist",
     "expo.js",
     "expo.d.ts",
-    "README.md"
+    "README.md",
+    "native.js",
+    "native.d.ts",
+    "bindings.js"
   ],
   "type": "module",
   "sideEffects": false,
@@ -22,6 +25,10 @@
     "./expo": {
       "types": "./expo.d.ts",
       "default": "./expo.js"
+    },
+    "./native": {
+      "types": "./native.d.ts",
+      "default": "./native.js"
     }
   },
   "scripts": {

@@ -18,7 +18,7 @@ export type MobileBindings = {
   uuid: () => string;
   canNotify: () => Promise<boolean>;
   nativeToken: () => Promise<NativeToken>;
-  expoToken: (projectId: string, token: NativeToken) => Promise<string>;
+  expoToken?: (projectId: string, token: NativeToken) => Promise<string>;
   listen: (callback: (token: NativeToken) => void) => Subscription;
   foreground: (callback: () => void) => Subscription;
 };
@@ -56,9 +56,11 @@ export function createMobilePush(options: ExpoOptions, bindings: MobileBindings)
       )
         throw new Error("Expected an iOS or Android push token");
       const provider = options.mode === "expo" ? "expo" : current.type === "ios" ? "apns" : "fcm";
+      if (options.mode === "expo" && !bindings.expoToken)
+        throw new Error("Missing Expo token adapter");
       const value =
         options.mode === "expo"
-          ? await bindings.expoToken(options.easProjectId, current)
+          ? await bindings.expoToken!(options.easProjectId, current)
           : current.data;
       if (!running || generation !== epoch || previous === value) return;
       let id = await bindings.read(key);
