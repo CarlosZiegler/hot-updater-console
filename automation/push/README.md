@@ -109,5 +109,46 @@ That route replaces caller content with a fixed message.
 The private /settings route accepts appId and enabled. The private /receipt
 route accepts appId and requestId. Only the console binding should call these
 routes. App servers use the gateway above, which derives the project from
-the key. The current delivery adapter requires Expo tokens. It does not
-accept raw APNs or FCM tokens.
+the key. The default adapter uses Expo tokens. Native providers require separate configuration.
+
+## Native providers and account delivery
+
+Apply migration 0003 before deploying the Worker, then deploy the gateway.
+The [private SDK](../../sdk/push/README.md) keeps the device ID on the phone
+and binds it to the current account through an authenticated app backend.
+The Worker stores a per-project HMAC of the opaque user ID. Replacing a
+token or account invalidates pending deliveries for the old registration.
+
+Set NATIVE_PUSH_PROJECTS as a secret on the private Worker only. It is a
+JSON object keyed by managed app UUID. Each app may have either provider or
+both. Never reuse App Store Connect credentials for APNs.
+
+```json
+{
+  "<managed-app-uuid>": {
+    "apns": {
+      "teamId": "<team-id>",
+      "keyId": "<APNs-key-id>",
+      "privateKey": "<PKCS8-PEM>",
+      "bundleId": "org.example.atlas",
+      "sandbox": false
+    },
+    "fcm": {
+      "projectId": "<firebase-project-id>",
+      "clientEmail": "<service-account-email>",
+      "privateKey": "<PKCS8-PEM>"
+    }
+  }
+}
+```
+
+Use a dedicated Firebase service account permitted to send messages.
+Keep development and production in separate managed projects. Match the
+APNs environment to the signed application. Missing native configuration
+returns HTTP 503 at registration and does not fall back to Expo.
+The gateway accepts register with provider (expo, apns or fcm), userId,
+deviceId and token. An unregister with userId removes only that account's
+binding. sendUser takes userId, title, body and optional requestId.
+The Worker checks registration ownership at enqueue and before dispatch.
+Native provider responses finalize the delivery directly. Expo uses the
+existing delayed ticket lookup. No provider confirms user interaction.

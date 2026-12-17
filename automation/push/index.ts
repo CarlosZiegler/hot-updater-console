@@ -1,3 +1,4 @@
+import { nativeAvailable, sendNative } from "./native";
 import {
   PushConfigError,
   decryptString,
@@ -19,6 +20,7 @@ export interface Env {
   PUSH_DB: D1Database;
   QUEUE: Queue<QueueJob>;
   PUSH_KEY?: string;
+  NATIVE_PUSH_PROJECTS?: string;
   EXPO_ACCESS_TOKENS?: string;
   PUSH_ENABLED?: string;
   PUSH_PROJECT_CONTROLS?: string;
@@ -133,7 +135,12 @@ function validateDeviceId(value: unknown): string | null {
   return value;
 }
 
-function validateToken(value: unknown): string | null {
+function validateToken(value: unknown, provider: unknown): string | null {
+  if (typeof value !== "string") return null;
+  if (provider === "apns" && /^[0-9a-fA-F]{32,512}$/.test(value))
+    return "apns:" + value.toLowerCase();
+  if (provider === "fcm" && /^[A-Za-z0-9:_-]{16,4096}$/.test(value)) return "fcm:" + value;
+  if (provider !== undefined && provider !== "expo") return null;
   if (typeof value !== "string" || !isValidExpoPushToken(value)) {
     return null;
   }
@@ -229,6 +236,25 @@ async function consumeRateLimit(
   return { allowed, retryAfterSeconds };
 }
 
+async function subjectHash(env: Env, appId: string, subject: unknown) {
+  if (typeof subject !== "string" || !/^[a-zA-Z0-9._:-]{1,160}$/.test(subject) || !env.PUSH_KEY)
+    return null;
+  const encoder = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    "raw",
+    encoder.encode(env.PUSH_KEY),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const tag = await crypto.subtle.sign(
+    "HMAC",
+    key,
+    encoder.encode(JSON.stringify(["push-user-v1", appId, subject])),
+  );
+  return btoa(String.fromCharCode(...new Uint8Array(tag)));
+}
+
 async function handleRegister(body: Record<string, unknown>, env: Env): Promise<Response> {
   if (!(await allowsSending(env, body.appId))) {
     return jsonResponse({ error: "push_disabled" }, 503);
@@ -236,11 +262,19 @@ async function handleRegister(body: Record<string, unknown>, env: Env): Promise<
 
   const appId = validateUuid(body.appId);
   const deviceId = validateDeviceId(body.deviceId);
-  const token = validateToken(body.token);
+  const token = validateToken(body.token, body.provider);
   if (!appId || !deviceId || !token) {
     return jsonResponse({ error: "invalid_input" }, 400);
   }
 
+  if (
+    (body.provider === "fcm" || body.provider === "apns") &&
+    !nativeAvailable(env.NATIVE_PUSH_PROJECTS, appId, body.provider)
+  )
+    return jsonResponse({ error: "provider_unavailable" }, 503);
+  const subject = await subjectHash(env, appId, body.subject);
+  if (body.subject !== undefined && !subject)
+    return jsonResponse({ error: "invalid_subject" }, 400);
   let key: CryptoKey;
   try {
     key = await importPushKey(env.PUSH_KEY);
@@ -263,17 +297,20 @@ async function handleRegister(body: Record<string, unknown>, env: Env): Promise<
   const registrationId = crypto.randomUUID();
   const tokenEnc = await encryptString(key, token, tokenAad(appId, deviceId));
 
-  await env.PUSH_DB.prepare(
-    `INSERT INTO push_devices (app_id, device_id, registration_id, token_enc, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?)
-     ON CONFLICT(app_id, device_id) DO UPDATE SET
-       registration_id = excluded.registration_id,
-       token_enc = excluded.token_enc,
-       updated_at = excluded.updated_at`,
-  )
-    .bind(appId, deviceId, registrationId, tokenEnc, now, now)
-    .run();
-
+  const tokenHash = await sha256Hex(JSON.stringify([appId, token]));
+  // Remove a stale installation for this token and replace the registration atomically.
+  await env.PUSH_DB.batch([
+    env.PUSH_DB.prepare(
+      "DELETE FROM push_devices WHERE app_id=? AND token_hash=? AND device_id<>?",
+    ).bind(appId, tokenHash, deviceId),
+    env.PUSH_DB.prepare(
+      `INSERT INTO push_devices (app_id,device_id,registration_id,token_enc,created_at,updated_at,subject_hash,token_hash)
+     VALUES (?,?,?,?,?,?,?,?)
+     ON CONFLICT(app_id,device_id) DO UPDATE SET
+       registration_id=CASE WHEN token_hash=excluded.token_hash AND subject_hash IS excluded.subject_hash THEN registration_id ELSE excluded.registration_id END,
+       token_enc=excluded.token_enc,updated_at=excluded.updated_at,subject_hash=excluded.subject_hash,token_hash=excluded.token_hash`,
+    ).bind(appId, deviceId, registrationId, tokenEnc, now, now, subject, tokenHash),
+  ]);
   return jsonResponse({ ok: true }, 200);
 }
 
@@ -288,6 +325,16 @@ async function handleUnregister(body: Record<string, unknown>, env: Env): Promis
     return jsonResponse({ error: "invalid_input" }, 400);
   }
 
+  if (body.subject !== undefined) {
+    const subject = await subjectHash(env, appId, body.subject);
+    if (!subject) return jsonResponse({ error: "invalid_subject" }, 400);
+    await env.PUSH_DB.prepare(
+      "DELETE FROM push_devices WHERE app_id=? AND device_id=? AND subject_hash=?",
+    )
+      .bind(appId, deviceId, subject)
+      .run();
+    return jsonResponse({ ok: true });
+  }
   const result = await env.PUSH_DB.prepare(
     "DELETE FROM push_devices WHERE app_id = ? AND device_id = ?",
   )
@@ -297,7 +344,50 @@ async function handleUnregister(body: Record<string, unknown>, env: Env): Promis
   return jsonResponse({ ok: true, removed: (result.meta?.changes ?? 0) > 0 }, 200);
 }
 
-async function handleSend(body: Record<string, unknown>, env: Env): Promise<Response> {
+async function sendUser(body: Record<string, unknown>, env: Env) {
+  const appId = validateUuid(body.appId);
+  const parent = validateUuid(body.requestId);
+  if (
+    !appId ||
+    !parent ||
+    !validateMessageText(body.title, MAX_TITLE_CHARS) ||
+    !validateMessageText(body.body, MAX_BODY_CHARS)
+  )
+    return jsonResponse({ error: "invalid_input" }, 400);
+  if (!(await allowsSending(env, appId))) return jsonResponse({ error: "push_disabled" }, 503);
+  const subject = await subjectHash(env, appId, body.subject);
+  if (!subject) return jsonResponse({ error: "invalid_subject" }, 400);
+  const rows = await env.PUSH_DB.prepare(
+    "SELECT device_id,registration_id FROM push_devices WHERE app_id=? AND subject_hash=? ORDER BY device_id LIMIT 17",
+  )
+    .bind(appId, subject)
+    .all<{ device_id: string; registration_id: string }>();
+  if (rows.results.length > 16) return jsonResponse({ error: "too_many_devices" }, 409);
+  const deliveries = [];
+  for (const device of rows.results) {
+    const hex = await sha256Hex(JSON.stringify([appId, subject, parent, device.device_id]));
+    const requestId = [
+      hex.slice(0, 8),
+      hex.slice(8, 12),
+      "8" + hex.slice(13, 16),
+      "a" + hex.slice(17, 20),
+      hex.slice(20, 32),
+    ].join("-");
+    const response = await handleSend(
+      { ...body, deviceId: device.device_id, requestId },
+      env,
+      device.registration_id,
+    );
+    deliveries.push({ requestId, status: response.status });
+  }
+  return jsonResponse({ deliveries }, 202);
+}
+
+async function handleSend(
+  body: Record<string, unknown>,
+  env: Env,
+  expectedRegistration?: string,
+): Promise<Response> {
   if (!(await allowsSending(env, body.appId))) {
     return jsonResponse({ error: "push_disabled" }, 503);
   }
@@ -350,7 +440,7 @@ async function handleSend(body: Record<string, unknown>, env: Env): Promise<Resp
     .bind(appId, deviceId)
     .first<{ registration_id: string }>();
 
-  if (!device) {
+  if (!device || (expectedRegistration && device.registration_id !== expectedRegistration)) {
     return jsonResponse({ error: "device_not_registered" }, 404);
   }
 
@@ -444,6 +534,7 @@ export async function handleFetch(request: Request, env: Env): Promise<Response>
   if (
     path !== "/register" &&
     path !== "/unregister" &&
+    path !== "/send-user" &&
     path !== "/send" &&
     path !== "/receipt" &&
     path !== "/settings" &&
@@ -479,6 +570,8 @@ export async function handleFetch(request: Request, env: Env): Promise<Response>
       return handleRegister(parsed.data, env);
     case "/unregister":
       return handleUnregister(parsed.data, env);
+    case "/send-user":
+      return sendUser(parsed.data, env);
     case "/send":
       return handleSend(parsed.data, env);
     case "/status":
@@ -606,20 +699,6 @@ async function processSendJob(
     return;
   }
 
-  const accessTokenResult = resolveExpoAccessToken(env.EXPO_ACCESS_TOKENS, job.appId);
-  if (!accessTokenResult.ok) {
-    await finalizeSend(
-      env.PUSH_DB,
-      job.appId,
-      job.requestId,
-      "failed",
-      null,
-      accessTokenResult.code,
-    );
-    message.ack();
-    return;
-  }
-
   let token: string;
   let title: string;
   let body: string;
@@ -633,7 +712,7 @@ async function processSendJob(
     );
     const parsed = JSON.parse(decryptedPayload) as { title?: unknown; body?: unknown };
     if (
-      !isValidExpoPushToken(token) ||
+      (!isValidExpoPushToken(token) && !token.startsWith("apns:") && !token.startsWith("fcm:")) ||
       typeof parsed.title !== "string" ||
       typeof parsed.body !== "string"
     ) {
@@ -644,6 +723,40 @@ async function processSendJob(
   } catch (err) {
     const code = err instanceof PushConfigError ? err.code : "decrypt_failed";
     await finalizeSend(env.PUSH_DB, job.appId, job.requestId, "failed", null, code);
+    message.ack();
+    return;
+  }
+
+  if (token.startsWith("apns:") || token.startsWith("fcm:")) {
+    const state = await sendNative(env.NATIVE_PUSH_PROJECTS, job.appId, token, { title, body });
+    if (state === "device_not_registered")
+      await invalidateExactRegistration(
+        env.PUSH_DB,
+        job.appId,
+        delivery.device_id,
+        delivery.registration_id,
+      );
+    await finalizeSend(
+      env.PUSH_DB,
+      job.appId,
+      job.requestId,
+      state,
+      null,
+      state === "accepted" ? null : state,
+    );
+    message.ack();
+    return;
+  }
+  const accessTokenResult = resolveExpoAccessToken(env.EXPO_ACCESS_TOKENS, job.appId);
+  if (!accessTokenResult.ok) {
+    await finalizeSend(
+      env.PUSH_DB,
+      job.appId,
+      job.requestId,
+      "failed",
+      null,
+      accessTokenResult.code,
+    );
     message.ack();
     return;
   }

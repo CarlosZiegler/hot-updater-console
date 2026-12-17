@@ -139,6 +139,36 @@ export async function serverPush(env: PushEnv, request: Request) {
     const { state } = (await receipt.json()) as { state: string };
     return code(state) ? response({ ok: true, state, requestId }) : response({}, 502);
   }
+  const subject = data.userId;
+  if (
+    subject !== undefined &&
+    (typeof subject !== "string" || !/^[a-zA-Z0-9._:-]{1,160}$/.test(subject))
+  )
+    return response({}, 400);
+  const message =
+    appId === env.GENERIC_PUSH_ONLY
+      ? { title: "Pomina", body: "Open the app to see your update." }
+      : { title: data.title, body: data.body };
+  if (action === "sendUser" && subject && code(requestId)) {
+    const r = await dispatch(env.PUSH_SERVICE, "send-user", {
+      appId,
+      subject,
+      requestId,
+      ...message,
+    });
+    if (!r.ok) return response({ ok: false }, r.status);
+    const { deliveries } = (await r.json()) as {
+      deliveries: { requestId: string; status: number }[];
+    };
+    return response(
+      {
+        ok: true,
+        requestId,
+        deliveries: deliveries.map(({ requestId, status }) => ({ requestId, status })),
+      },
+      202,
+    );
+  }
   const deviceId =
     data.deviceId ??
     data.to ??
@@ -148,16 +178,16 @@ export async function serverPush(env: PushEnv, request: Request) {
   if (!code(deviceId)) return response({ ok: false }, 400);
   const input = { appId, deviceId };
   let result: Response;
-  if (action === "register" && typeof token === "string")
-    result = await dispatch(env.PUSH_SERVICE, action, { ...input, token });
-  else if (action === "unregister") result = await dispatch(env.PUSH_SERVICE, action, input);
-  else if (action === "send" && code(requestId)) {
-    const message =
-      appId === env.GENERIC_PUSH_ONLY
-        ? { title: "Pomina", body: "Open the app to see your update." }
-        : { title: data.title, body: data.body };
+  if (action === "register" && typeof token === "string") {
+    const provider = data.provider ?? "expo";
+    if (!["expo", "apns", "fcm"].includes(String(provider)) || typeof provider !== "string")
+      return response({}, 400);
+    result = await dispatch(env.PUSH_SERVICE, action, { ...input, token, provider, subject });
+  } else if (action === "unregister")
+    result = await dispatch(env.PUSH_SERVICE, action, { ...input, subject });
+  else if (action === "send" && code(requestId))
     result = await dispatch(env.PUSH_SERVICE, action, { ...input, requestId, ...message });
-  } else return response({}, 400);
+  else return response({}, 400);
   return response(
     result.ok
       ? {

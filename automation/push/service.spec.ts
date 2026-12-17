@@ -21,6 +21,7 @@ it("allows only explicitly enabled apps and supports generated device IDs, recei
       "auth/migrations/0006_push",
       "automation/push/migrations/0001_init",
       "automation/push/migrations/0002_project_settings",
+      "automation/push/migrations/0003_installations",
     ]) {
       const sql = await readFile(file + ".sql", "utf8");
       await db.batch(
@@ -109,6 +110,44 @@ it("allows only explicitly enabled apps and supports generated device IDs, recei
     }
     await drain();
     expect(await (await post(first, receipt)).json()).toMatchObject({ state: "accepted" });
+    const userId = "demo-user";
+    const phone = "hu_" + crypto.randomUUID(),
+      tablet = "hu_" + crypto.randomUUID();
+    const registerUser = { ...register, deviceId: phone, userId, token: "ExpoPushToken[phone]" };
+    expect(
+      (await post(first, { ...registerUser, provider: "apns", token: "a".repeat(64) })).status,
+    ).toBe(503);
+    expect((await post(first, registerUser)).ok).toBe(true);
+    await post(first, { ...registerUser, deviceId: tablet, token: "ExpoPushToken[tablet]" });
+    const group = {
+      action: "sendUser",
+      userId,
+      requestId: crypto.randomUUID(),
+      title: "Demo",
+      body: "Update",
+    };
+    const deliveries = (await (await post(first, group)).json()) as { deliveries: unknown[] };
+    expect(deliveries.deliveries).toHaveLength(2);
+    await post(first, group);
+    expect(jobs).toHaveLength(2);
+    await post(first, { ...registerUser, userId: "new-owner" });
+    await post(first, { action: "unregister", deviceId: phone, userId });
+    await post(first, { action: "unregister", deviceId: tablet, userId });
+    await drain();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(
+      await (await post(first, { ...group, requestId: crypto.randomUUID() })).json(),
+    ).toMatchObject({ deliveries: [] });
+    const next = (await (
+      await post(first, { ...group, userId: "new-owner", requestId: crypto.randomUUID() })
+    ).json()) as { deliveries: unknown[] };
+    expect(next.deliveries).toHaveLength(1);
+    expect(
+      await db
+        .prepare("SELECT subject_hash FROM push_devices WHERE device_id=?")
+        .bind(phone)
+        .first("subject_hash"),
+    ).not.toBe("new-owner");
     await post(first, send);
     await managePush(gateway, a, "pushPause", "u", null);
     await drain();

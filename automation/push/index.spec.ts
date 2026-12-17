@@ -60,6 +60,9 @@ class MockD1Database {
     return bindWith([]) as unknown as D1PreparedStatement;
   }
 
+  async batch(statements: D1PreparedStatement[]) {
+    return Promise.all(statements.map((s) => s.run()));
+  }
   asD1(): D1Database {
     return this as unknown as D1Database;
   }
@@ -155,7 +158,9 @@ class MockD1Database {
   ): Promise<D1Result<Record<string, unknown>>> {
     let changes = 0;
 
-    if (sql.startsWith("INSERT INTO push_rate_limits")) {
+    if (sql.startsWith("DELETE FROM push_devices WHERE app_id=? AND token_hash=?")) {
+      changes = 0;
+    } else if (sql.startsWith("INSERT INTO push_rate_limits")) {
       const key = `${params[0]}|${params[1]}|${params[2]}`;
       const limit = Number(params[3]);
       const current = this.rateLimits.get(key) ?? 0;
