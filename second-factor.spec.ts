@@ -11,6 +11,7 @@ async function setup() {
     "0005_operations",
     "0010_second_factor",
     "0011_mcp",
+    "0012_mcp_scopes",
   );
   await testSession(db, "user");
   const ctx = {
@@ -59,6 +60,9 @@ it("enrolls only after proof and revokes older sessions, CLI and MCP grants", as
       db.prepare("INSERT INTO managed_app VALUES ('demo','org','Demo','demo',1)"),
       db.prepare("INSERT INTO managed_cli VALUES ('auth','user',100)"),
       db.prepare(
+        "INSERT INTO managed_mcp_directory(id,user_id,scope,origin,challenge,created_at,expires_at) VALUES ('global','user','global','test','challenge2',1,100)",
+      ),
+      db.prepare(
         "INSERT INTO managed_mcp(id,user_id,app_id,organization_id,origin,challenge,created_at,expires_at) VALUES ('id','user','demo','org','test','challenge',1,100)",
       ),
     ]);
@@ -74,7 +78,7 @@ it("enrolls only after proof and revokes older sessions, CLI and MCP grants", as
     expect(await needsSecondFactor(db, "user", "user")).toBe(false);
     expect(await db.prepare("SELECT * FROM session WHERE id='older'").first()).toBeNull();
     expect(await db.prepare("SELECT * FROM managed_cli").first()).toBeNull();
-    expect(await db.prepare("SELECT * FROM managed_mcp").first()).toBeNull();
+    expect(await db.prepare("SELECT * FROM managed_mcp_connection").first()).toBeNull();
     await addSession("new");
     expect(await needsSecondFactor(db, "user", "new")).toBe(true);
     for (const action of ["begin", "status", "regenerate", "disable"])

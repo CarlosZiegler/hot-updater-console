@@ -3,7 +3,7 @@ import { expect, it } from "vitest";
 import { openLocalDatabase, testSession, requestFor } from "./auth.test-helpers";
 import consoleAuth from "./console.auth";
 
-it("requires browser approval and current access for read-only project connections", async () => {
+async function setup() {
   const { db, dispose } = await openLocalDatabase(
     "0002_organizations",
     "0003_rate_limit",
@@ -15,6 +15,7 @@ it("requires browser approval and current access for read-only project connectio
     "0009_credentials",
     "0010_second_factor",
     "0011_mcp",
+    "0012_mcp_scopes",
   );
   try {
     const owner = await testSession(db, "owner");
@@ -61,6 +62,16 @@ it("requires browser approval and current access for read-only project connectio
       const read = () => client(token, { action: "read" });
       return { token, approve, exchange, read };
     }
+    return { db, dispose, owner, guest, browser, client, path, config, pair };
+  } catch (error) {
+    await dispose();
+    throw error;
+  }
+}
+
+it("requires browser approval and current access for read-only project connections", async () => {
+  const { db, dispose, owner, guest, browser, client, path, config, pair } = await setup();
+  try {
     await db
       .prepare(`INSERT INTO console_second_factor
         (user_id,id,encrypted_seed,recovery_hashes,setup_until,revision)
@@ -130,6 +141,85 @@ it("requires browser approval and current access for read-only project connectio
     const removed = await connect();
     await db.prepare("DELETE FROM managed_app_member WHERE user_id='guest'").run();
     expect((await removed.read()).status).toBe(403);
+  } finally {
+    await dispose();
+  }
+});
+
+it("checks dynamic project access, origin and selected scope on every directory read", async () => {
+  const { db, dispose, owner, browser, client, pair } = await setup();
+  try {
+    await db.batch([
+      db.prepare(
+        "INSERT INTO organization(id,name,slug,created_at) VALUES ('n','North','north',1),('z','Outside','outside',1)",
+      ),
+      db.prepare(
+        "INSERT INTO managed_account(organization_id,host_organization_id,host_project_id) VALUES ('n','o','shared')",
+      ),
+      db.prepare(
+        "INSERT INTO managed_app VALUES ('c','n','Another A','a',1),('d','z','Outside','a',1)",
+      ),
+      db.prepare(
+        "INSERT INTO managed_app_member VALUES ('c','guest','viewer',1),('d','guest','admin',1)",
+      ),
+      db.prepare(
+        "INSERT INTO managed_build VALUES ('c','3','ios','3.0','beta','local',3,NULL),('d','4','ios','hidden','beta','local',4,NULL)",
+      ),
+      db.prepare("INSERT INTO managed_activity VALUES ('n','c','submit','failed',2,'guest')"),
+    ]);
+    const org = pair(),
+      global = pair();
+    const approve = (p: ReturnType<typeof pair>, scope: string) => ({
+      action: "approve",
+      scope,
+      code: p.approve.code,
+    });
+    expect((await browser({ ...global.approve, scope: "global" })).status).toBe(403);
+    expect((await browser(approve(global, "all"))).status).toBe(403);
+    expect((await browser(approve(global, "global"))).status).toBe(200);
+    expect((await browser(global.approve)).status).toBe(403);
+    expect((await browser(approve(org, "organization"))).status).toBe(200);
+    expect(await (await org.exchange()).json()).toMatchObject({
+      scope: "organization",
+      organization: "Demo",
+    });
+    expect(await (await global.exchange()).json()).toMatchObject({ scope: "global" });
+    const read = async (p: ReturnType<typeof pair>) =>
+      (await p.read()).json() as Promise<{
+        apps: { organization: string; slug: string }[];
+        builds: { version: string }[];
+      }>;
+    expect((await read(org)).apps.map((a) => a.organization)).toEqual(["demo"]);
+    const all = await read(global);
+    expect(all.apps.map((a) => a.organization)).toEqual(["demo", "north"]);
+    expect(all.builds.map((b) => b.version)).toEqual(["3.0", "1.2"]);
+    expect(JSON.stringify(all)).not.toMatch(/hidden|sensitive|private|guest|token|digest/);
+    const filter = { action: "read", organization: "north", project: "a" };
+    expect((await client(org.token, filter)).status).toBe(403);
+    expect((await client(global.token, { action: "read", project: "a" })).status).toBe(403);
+    expect(await (await client(global.token, filter)).json()).toMatchObject({
+      activity: [{ organization: "north", project: "a", state: "failed" }],
+      builds: [{ version: "3.0" }],
+    });
+    await db.prepare("INSERT INTO managed_app_member VALUES ('b','guest','viewer',1)").run();
+    expect((await read(org)).apps.map((a) => a.slug)).toEqual(["a", "b"]);
+    await db.prepare("DELETE FROM managed_app_member WHERE app_id='a'").run();
+    expect((await read(global)).builds.map((b) => b.version)).toEqual(["3.0", "private"]);
+    const list = async (accountId: string) =>
+      (await browser({ action: "list", accountId })).json() as Promise<{
+        connections: { id: string; scope: string }[];
+      }>;
+    expect((await list("o")).connections).toHaveLength(2);
+    const north = (await list("n")).connections;
+    expect(north).toHaveLength(1);
+    expect(north[0].scope).toBe("global");
+    const revoke = { action: "revoke", id: north[0].id };
+    expect((await browser(revoke, owner)).status).toBe(403);
+    expect((await browser({ ...revoke, accountId: "n" })).status).toBe(200);
+    expect((await global.read()).status).toBe(403);
+    expect((await org.read()).status).toBe(200);
+    expect((await client(org.token, { action: "logout" })).status).toBe(200);
+    expect((await org.read()).status).toBe(403);
   } finally {
     await dispose();
   }

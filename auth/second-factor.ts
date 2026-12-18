@@ -217,6 +217,9 @@ export async function handleSecondFactor(request: Request, context: Context) {
         .prepare(`DELETE FROM session WHERE user_id IN (${changed}) AND id<>?`)
         .bind(userId, revision, sessionId),
       db.prepare(`DELETE FROM managed_cli WHERE user_id IN (${changed})`).bind(userId, revision),
+      db
+        .prepare(`DELETE FROM managed_mcp_directory WHERE user_id IN (${changed})`)
+        .bind(userId, revision),
       db.prepare(`DELETE FROM managed_mcp WHERE user_id IN (${changed})`).bind(userId, revision),
     );
   }

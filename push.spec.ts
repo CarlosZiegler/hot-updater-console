@@ -13,6 +13,7 @@ it("scopes push requests by server key and cannot release private content or a d
     "0008_project_icons",
     "0010_second_factor",
     "0011_mcp",
+    "0012_mcp_scopes",
   );
   try {
     const owner = await testSession(db, "owner"),

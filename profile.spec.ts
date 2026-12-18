@@ -13,6 +13,7 @@ it("keeps personal settings, sign-in methods and sessions private and enforces t
     "0009_credentials",
     "0010_second_factor",
     "0011_mcp",
+    "0012_mcp_scopes",
   );
   try {
     const owner = await testSession(db, "owner");

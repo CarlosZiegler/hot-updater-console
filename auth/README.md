@@ -151,7 +151,7 @@ companion CLI to publish it. The Worker needs no Apple credentials.
 ### Managed projects on a shared installation
 
 Build the companion console fork using the workspace build script. Apply the
-identity migrations through 0011 to AUTH_DB. Set HOT_UPDATER_MANAGED_APPS to
+identity migrations through 0012 to AUTH_DB. Set HOT_UPDATER_MANAGED_APPS to
 "1" on the organization host whose project ID is "shared". Keep the owner
 allowlist. Set PROJECT_VAULT_KEY to a secret containing 32 random bytes in
 base64. Preserve that key on subsequent deployments. Changing it without a
@@ -221,7 +221,7 @@ A completed local command does not imply store approval.
 
 ### Account settings on managed hosts
 
-Apply migrations 0009, 0010 and 0011 in order before deploying the companion
+Apply migrations 0009 through 0012 in order before deploying the companion
 UI and host. Existing users keep their current login and no second factor
 is enabled automatically. Keep BETTER_AUTH_SECRET stable. Re-encrypt existing
 authenticator seeds before rotating this key. A rollback must retain the
@@ -239,7 +239,14 @@ login within 15 minutes. Save the eight single-use recovery codes before
 confirming the authenticator code. Changing the enabled state revokes other
 browser sessions and the user's CLI and MCP grants.
 
-Use `hu mcp login` and approve a single project in `/projects?settings=mcp`.
+Use `hu mcp login` and approve the scope in `/projects?settings=mcp`.
+Project is the default and preserves existing connections. Organization
+includes all currently accessible projects in the selected organization.
+Global includes all currently accessible projects across organizations on
+this host. Both directory scopes follow new and removed permissions on each
+read. Migration 0012 adds directory approvals and a combined view without
+changing existing project rows. Revoke a global connection from any of the
+user's organizations. Changing two-factor enrollment revokes all scopes.
 The pairing code expires after three minutes. The resulting read grant lasts
 eight hours, rechecks project access on each read and can be revoked early.
 Use `hu mcp serve` for stdio clients. Use a separate profile name per project.
