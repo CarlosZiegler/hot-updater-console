@@ -8,6 +8,11 @@ import {
   persistentAuthOptions,
   type IdentityDatabase,
 } from "./auth/database";
+import { handleMcp } from "./auth/mcp";
+import { handleProfile } from "./auth/profile";
+import { handleCredentials } from "./auth/credentials";
+import { handleSecondFactor, needsSecondFactor } from "./auth/second-factor";
+import { selectAccount } from "./auth/apps";
 import { appOperations } from "./auth/operations";
 import { appError, getAppContext, handleApps, type AppContext } from "./auth/apps";
 import { allowsOrganizationRequest, projectOrganizations } from "./auth/organizations";
@@ -46,6 +51,7 @@ type CloudflareRequest = Request & {
 };
 
 type ConsoleAuthSettings = {
+  managed?: boolean;
   passwordEnabled: boolean;
   database?: IdentityDatabase;
   host?: HostProject;
@@ -243,6 +249,7 @@ export const resolveConsoleAuthSettings = (env: ConsoleRuntimeEnv): ConsoleAuthS
   }
 
   return {
+    managed: currentProjectId === "shared" && env.HOT_UPDATER_MANAGED_APPS === "1",
     passwordEnabled,
     database,
     host: database && currentProjectId ? { database, currentProjectId, baseURL } : undefined,
@@ -264,6 +271,19 @@ export const createBetterAuthOptions = (settings: ConsoleAuthSettings): BetterAu
           storeStateStrategy: "cookie" as const,
         },
       }),
+  ...(settings.managed
+    ? {
+        account: {
+          encryptOAuthTokens: true,
+          accountLinking: {
+            enabled: true,
+            disableImplicitLinking: true,
+            allowDifferentEmails: false,
+            allowUnlinkingAll: false,
+          },
+        },
+      }
+    : {}),
   plugins: settings.host ? [projectOrganizations(settings.host)] : [],
   appName: "Hot Updater Console",
   basePath: "/api/auth",
@@ -356,7 +376,11 @@ const managedRequest = async (request: Request): Promise<AppContext | Response> 
 
   const session = await auth.api.getSession({ headers: request.headers });
   if (!session) return appError(401);
-  if (!session.user.emailVerified) return appError(403);
+  if (
+    !session.user.emailVerified ||
+    (await needsSecondFactor(env.AUTH_DB, session.user.id, session.session.id))
+  )
+    return appError(403);
   if (!allowsEmail(session.user.email, settings.allowedEmails, settings.allowedEmailDomains)) {
     const github = await env.AUTH_DB.prepare(
       "SELECT 1 FROM account WHERE user_id = ? AND provider_id = 'github'",
@@ -391,6 +415,17 @@ const consoleAuth = {
     const managed =
       settings.host?.currentProjectId === "shared" &&
       getConsoleRuntimeEnv(request).HOT_UPDATER_MANAGED_APPS === "1";
+    if (
+      managed &&
+      session &&
+      (await needsSecondFactor(
+        getConsoleRuntimeEnv(request).AUTH_DB!,
+        session.user.id,
+        session.session.id,
+      ))
+    ) {
+      return { status: "forbidden", principal: { email: "", requiresSecondFactor: true } };
+    }
     const access = toConsoleAccess(session, settings.allowedEmails, settings.allowedEmailDomains);
     if (!settings.host || !session || access.status !== "authorized") {
       return managed && access.status === "forbidden"
@@ -427,13 +462,21 @@ const consoleAuth = {
   },
   async handle(request: Request) {
     const url = new URL(request.url);
-    if (url.pathname === "/api/auth/operations" || url.pathname === "/api/auth/push") {
+    if (
+      url.pathname === "/api/auth/operations" ||
+      url.pathname === "/api/auth/push" ||
+      url.pathname === "/api/auth/mcp"
+    ) {
       const env = getConsoleRuntimeEnv(request);
       if (env.HOT_UPDATER_MANAGED_APPS !== "1" || !env.AUTH_DB) return appError(404);
       const { settings } = getAuth(request);
       if (settings.host?.currentProjectId !== "shared") return appError(404);
       try {
         if (url.origin !== settings.baseURL) return appError(403);
+        if (url.pathname === "/api/auth/mcp")
+          return await handleMcp(request, env.AUTH_DB, settings.baseURL, () =>
+            getManagedAppContext(request),
+          );
         if (url.pathname === "/api/auth/push")
           return await serverPush(
             {
@@ -460,10 +503,16 @@ const consoleAuth = {
         return appError(503);
       }
     }
-    if (url.pathname === "/api/auth/apps") {
+    if (url.pathname === "/api/auth/apps" || url.pathname === "/api/auth/credentials") {
       try {
         const context = await managedRequest(request);
-        return context instanceof Response ? context : await handleApps(request, context);
+        if (context instanceof Response) return context;
+        if (url.pathname === "/api/auth/credentials") {
+          const ids = url.searchParams.getAll("account");
+          const selected = ids.length === 1 ? selectAccount(context, ids[0]!) : null;
+          return selected ? await handleCredentials(request, selected) : appError(403);
+        }
+        return await handleApps(request, context);
       } catch {
         return appError(503);
       }
@@ -471,6 +520,68 @@ const consoleAuth = {
     const { auth, settings } = getAuth(request);
     if (settings.host && url.origin !== settings.baseURL) {
       return new Response("Forbidden", { status: 403 });
+    }
+    if (
+      settings.managed &&
+      ["/api/auth/profile", "/api/auth/second-factor", "/api/auth/get-session"].includes(
+        url.pathname,
+      )
+    ) {
+      try {
+        if (
+          request.headers.has("authorization") ||
+          (request.method !== "GET" &&
+            (request.method !== "POST" ||
+              request.headers.get("origin") !== settings.baseURL ||
+              request.headers.get("content-type")?.split(";")[0] !== "application/json"))
+        )
+          return appError(403);
+        const session = await auth.api.getSession({ headers: request.headers });
+        const db = getConsoleRuntimeEnv(request).AUTH_DB!;
+        if (!session)
+          return url.pathname === "/api/auth/get-session" ? Response.json(null) : appError(401);
+        const { id: userId, email, emailVerified } = session.user;
+        const sessionId = session.session.id;
+        if (!emailVerified) return appError(403);
+        if (url.pathname === "/api/auth/second-factor") {
+          if (!(await getAppContext(db, settings.baseURL, userId))) return appError(403);
+          return await handleSecondFactor(request, {
+            db,
+            userId,
+            email,
+            sessionId,
+            origin: settings.baseURL,
+            secret: settings.secret,
+          });
+        }
+        if (url.pathname === "/api/auth/get-session") {
+          if (await needsSecondFactor(db, userId, sessionId)) return appError(403);
+          return auth.handler(request);
+        }
+        const access = await managedRequest(request);
+        if (access instanceof Response || access.userId !== userId) return appError(403);
+        return await handleProfile(request, {
+          db,
+          userId,
+          sessionId,
+          providers: settings.providers,
+          createdAt: session.session.createdAt.getTime(),
+          requiresGitHub: !allowsEmail(email, settings.allowedEmails, settings.allowedEmailDomains),
+          link: (provider) =>
+            auth.api.linkSocialAccount({
+              headers: request.headers,
+              asResponse: true,
+              body: {
+                provider,
+                callbackURL: "/projects?settings=security",
+                errorCallbackURL: "/projects?settings=security&linkError=1",
+                disableRedirect: true,
+              },
+            }),
+        });
+      } catch {
+        return appError(503);
+      }
     }
     if (settings.passwordEnabled && url.pathname === "/api/auth/sign-in/email") {
       if (request.method !== "POST" || request.headers.get("origin") !== settings.baseURL) {

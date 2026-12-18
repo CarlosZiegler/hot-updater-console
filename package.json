@@ -22,6 +22,7 @@
     "test:node": "node scripts/smoke-console.mjs node"
   },
   "dependencies": {
+    "@better-auth/utils": "0.4.2",
     "@hot-updater/console": "1.1.26",
     "@hot-updater/server": "1.1.26",
     "better-auth": "^1.6.23",

@@ -1,0 +1,136 @@
+import { createHash, randomBytes } from "node:crypto";
+import { expect, it } from "vitest";
+import { openLocalDatabase, testSession, requestFor } from "./auth.test-helpers";
+import consoleAuth from "./console.auth";
+
+it("requires browser approval and current access for read-only project connections", async () => {
+  const { db, dispose } = await openLocalDatabase(
+    "0002_organizations",
+    "0003_rate_limit",
+    "0004_apps",
+    "0005_operations",
+    "0006_push",
+    "0007_managed_accounts",
+    "0008_project_icons",
+    "0009_credentials",
+    "0010_second_factor",
+    "0011_mcp",
+  );
+  try {
+    const owner = await testSession(db, "owner");
+    const guest = await testSession(db, "guest");
+    const config = {
+      HOT_UPDATER_CONSOLE_AUTH_MODE: "organization",
+      HOT_UPDATER_CONSOLE_PROJECT_ID: "shared",
+      HOT_UPDATER_MANAGED_APPS: "1",
+    };
+    await db.batch([
+      db.prepare("INSERT INTO organization (id,name,slug,created_at) VALUES ('o','Demo','demo',1)"),
+      db.prepare("INSERT INTO project VALUES ('shared','o','Demo','https://console.example.com')"),
+      db.prepare("INSERT INTO member VALUES ('m','o','owner','owner',1)"),
+      db.prepare("INSERT INTO managed_app VALUES ('a','o','A','a',1),('b','o','B','b',1)"),
+      db.prepare("INSERT INTO managed_app_member VALUES ('a','guest','viewer',1)"),
+      db.prepare(
+        "INSERT INTO managed_build VALUES ('a','1','ios','1.2','beta','local',1,NULL),('b','2','ios','private','beta','local',2,NULL)",
+      ),
+      db.prepare("INSERT INTO managed_activity VALUES ('s','a','submit','completed',1,'guest')"),
+      db.prepare(
+        "INSERT INTO managed_value VALUES ('a','production','PRIVATE','secret','sensitive',1)",
+      ),
+    ]);
+    const path = "/api/auth/mcp";
+    const browser = (body: Record<string, unknown>, cookie = guest) =>
+      consoleAuth.handle(requestFor(db, cookie, config, path, { accountId: "o", ...body }));
+    const client = (token: string, body: Record<string, unknown>) => {
+      const request = requestFor(db, "", config, path, body);
+      request.headers.delete("origin");
+      request.headers.set("authorization", "Bearer " + token);
+      return consoleAuth.handle(request);
+    };
+    function pair(issued = Date.now()) {
+      const token = "hu_mcp_" + randomBytes(32).toString("hex");
+      const code =
+        issued +
+        "-" +
+        createHash("sha256")
+          .update("pair:" + issued + ":" + token)
+          .digest("hex")
+          .slice(0, 32);
+      const approve = { action: "approve", appId: "a", code };
+      const exchange = () => client(token, { action: "exchange", issued });
+      const read = () => client(token, { action: "read" });
+      return { token, approve, exchange, read };
+    }
+    await db
+      .prepare(`INSERT INTO console_second_factor
+        (user_id,id,encrypted_seed,recovery_hashes,setup_until,revision)
+        VALUES ('guest','factor','synthetic','[]',0,'v1')`)
+      .run();
+    const p = pair();
+    expect((await browser(p.approve)).status).toBe(403);
+    await db.prepare("DELETE FROM console_second_factor WHERE user_id='guest'").run();
+    const crossOrigin = requestFor(db, guest, config, path, { ...p.approve, accountId: "o" });
+    crossOrigin.headers.set("origin", "https://other.example.com");
+    expect((await consoleAuth.handle(crossOrigin)).status).toBe(403);
+    expect((await p.exchange()).status).toBe(403);
+    expect((await browser(p.approve, "")).status).toBe(403);
+    expect((await browser({ ...p.approve, accountId: "other" })).status).toBe(403);
+    expect((await browser({ ...p.approve, appId: "b" })).status).toBe(403);
+    expect((await browser(pair(Date.now() - 181000).approve)).status).toBe(403);
+    expect((await browser(p.approve)).status).toBe(200);
+    expect((await browser(p.approve)).status).toBe(403);
+    expect((await p.read()).status).toBe(403);
+    expect((await p.exchange()).status).toBe(200);
+    expect((await p.exchange()).status).toBe(403);
+    expect((await client(p.token, { action: "read", appId: "b" })).status).toBe(403);
+    expect((await client(p.token, { action: "set" })).status).toBe(403);
+    expect(
+      (await client("hu_cli_" + randomBytes(32).toString("hex"), { action: "read" })).status,
+    ).toBe(403);
+    const response = await p.read();
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.json()).toEqual({
+      asOf: expect.any(String),
+      project: { name: "A", slug: "a", expires: expect.any(Number) },
+      builds: [
+        {
+          version: "1.2",
+          platform: "ios",
+          channel: "beta",
+          source: "local",
+          created: 1,
+          cache: null,
+        },
+      ],
+      activity: [{ action: "submit", state: "completed", created: 1 }],
+    });
+    const data = (await (await browser({ action: "list" })).json()) as {
+      connections: { id: string }[];
+    };
+    expect(data.connections).toHaveLength(1);
+    expect(JSON.stringify(data)).not.toContain(p.token);
+    expect(JSON.stringify(data)).not.toContain(p.approve.code);
+    const revoke = { action: "revoke", id: data.connections[0].id };
+    expect((await browser(revoke, owner)).status).toBe(403);
+    expect((await browser(revoke)).status).toBe(200);
+    expect((await p.read()).status).toBe(403);
+    expect((await browser(p.approve)).status).toBe(403);
+    async function connect() {
+      const next = pair();
+      expect((await browser(next.approve)).status).toBe(200);
+      expect((await next.exchange()).status).toBe(200);
+      return next;
+    }
+    const logout = await connect();
+    expect((await client(logout.token, { action: "logout" })).status).toBe(200);
+    expect((await logout.read()).status).toBe(403);
+    const expired = await connect();
+    await db.prepare("UPDATE managed_mcp SET expires_at=1").run();
+    expect((await expired.read()).status).toBe(403);
+    const removed = await connect();
+    await db.prepare("DELETE FROM managed_app_member WHERE user_id='guest'").run();
+    expect((await removed.read()).status).toBe(403);
+  } finally {
+    await dispose();
+  }
+});

@@ -151,7 +151,7 @@ companion CLI to publish it. The Worker needs no Apple credentials.
 ### Managed projects on a shared installation
 
 Build the companion console fork using the workspace build script. Apply the
-identity migrations through 0007 to AUTH_DB. Set HOT_UPDATER_MANAGED_APPS to
+identity migrations through 0011 to AUTH_DB. Set HOT_UPDATER_MANAGED_APPS to
 "1" on the organization host whose project ID is "shared". Keep the owner
 allowlist. Set PROJECT_VAULT_KEY to a secret containing 32 random bytes in
 base64. Preserve that key on subsequent deployments. Changing it without a
@@ -218,3 +218,34 @@ The directory reports up to 90 UTC days of recorded builds and operations
 for the caller's visible projects. Counts do not depend on the per-project
 history page limits. A recorded build is independent of a CLI action.
 A completed local command does not imply store approval.
+
+### Account settings on managed hosts
+
+Apply migrations 0009, 0010 and 0011 in order before deploying the companion
+UI and host. Existing users keep their current login and no second factor
+is enabled automatically. Keep BETTER_AUTH_SECRET stable. Re-encrypt existing
+authenticator seeds before rotating this key. A rollback must retain the
+second-factor checks once anyone has enrolled.
+
+Use the avatar menu or open `/projects?settings=profile`. The console stores a
+128 × 128 PNG for custom avatars. The browser crops and encodes the image.
+The security tab lists configured providers, with GitHub first. Connecting
+an additional provider requires a recent session and a matching email. The
+last usable identity stays connected. Session management covers browsers.
+
+Social sign-in establishes the primary session. The host checks a separate
+session proof on protected routes for enrolled accounts. Setup requires a
+login within 15 minutes. Save the eight single-use recovery codes before
+confirming the authenticator code. Changing the enabled state revokes other
+browser sessions and the user's CLI and MCP grants.
+
+Use `hu mcp login` and approve a single project in `/projects?settings=mcp`.
+The pairing code expires after three minutes. The resulting read grant lasts
+eight hours, rechecks project access on each read and can be revoked early.
+Use `hu mcp serve` for stdio clients. Use a separate profile name per project.
+
+Organization admins can assign Apple teams and provider references under
+`/projects?settings=credentials`. Keep signing material on the build host or
+in a vault. Use only a local alias or a 1Password reference in this directory.
+Assignments document the intended project setup. The runner and push service
+still require their own configuration.

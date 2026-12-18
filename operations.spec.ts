@@ -11,6 +11,8 @@ it("keeps app data, secrets, CLI and the legacy backend scoped to current access
     "0005_operations",
     "0007_managed_accounts",
     "0008_project_icons",
+    "0010_second_factor",
+    "0011_mcp",
   );
   try {
     const owner = await testSession(db, "owner"),
