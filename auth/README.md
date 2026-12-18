@@ -256,3 +256,27 @@ Organization admins can assign Apple teams and provider references under
 in a vault. Use only a local alias or a 1Password reference in this directory.
 Assignments document the intended project setup. The runner and push service
 still require their own configuration.
+
+### Workflow activity and Apple status
+
+Apply 0013_ci_runs to AUTH_DB before publishing this host. Existing activity
+stays intact. Read access is checked against the current app membership for
+each request. Both the project page and MCP read the same allowlisted Apple
+fields from RELEASE_DB. The shared Apple record is reserved for the explicitly
+bound Pomina project. The timestamp is the last successful check.
+
+The optional local collector at automation/github/sync.ts reads the last
+30 runs of one approved workflow through gh. It uses no build logs. Configure
+~/.config/hu/github.json with app (managed app ID), repository (owner/name),
+workflow (file name), branches (array of approved branch names), gh and
+wrangler (absolute executable paths). Bind AUTH_DB in ~/.config/hu/ci-db.json.
+Keep both files private. Run with Node 26 for a preview. Append --publish
+to import each completed run and attempt once. A local scheduler can run
+this command every 15 minutes. It depends on the signed-in Mac, GitHub CLI
+and Wrangler sessions. No credentials are copied to the build runner.
+
+Only the ios job supplies optional check annotations. The Xcode cache title
+takes hits/tasks. The Hot Updater iOS title takes the registered build UUID,
+channel, version, number and destination (none or testflight), separated by
+spaces. Older workflows report elapsed seconds and outcome without inventing
+cache counts or store status. Compiler task reuse differs from a build cache hit.

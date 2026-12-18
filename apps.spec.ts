@@ -25,6 +25,7 @@ const setup = async () => {
     "0010_second_factor",
     "0011_mcp",
     "0012_mcp_scopes",
+    "0013_ci_runs",
   );
   try {
     const owner = await testSession(db, "owner");

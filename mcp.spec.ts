@@ -16,6 +16,7 @@ async function setup() {
     "0010_second_factor",
     "0011_mcp",
     "0012_mcp_scopes",
+    "0013_ci_runs",
   );
   try {
     const owner = await testSession(db, "owner");
@@ -102,6 +103,7 @@ it("requires browser approval and current access for read-only project connectio
     expect(response.headers.get("cache-control")).toBe("no-store");
     expect(await response.json()).toEqual({
       asOf: expect.any(String),
+      apple: [],
       project: { name: "A", slug: "a", expires: expect.any(Number) },
       builds: [
         {
@@ -220,6 +222,50 @@ it("checks dynamic project access, origin and selected scope on every directory 
     expect((await org.read()).status).toBe(200);
     expect((await client(org.token, { action: "logout" })).status).toBe(200);
     expect((await org.read()).status).toBe(403);
+  } finally {
+    await dispose();
+  }
+});
+
+it("projects only authorized Apple fields and CI measurements into a global grant", async () => {
+  const { db, dispose, config, pair, browser } = await setup();
+  try {
+    Object.assign(config, { RELEASE_DB: db, MANAGED_APPLE_PROJECT: "a" });
+    const checkedAt = Date.now();
+    const apple = {
+      checkedAt,
+      build: "7",
+      activeInternalBuild: "6",
+      version: "2.0",
+      delivery: "processing",
+      selection: "none",
+      storeState: null,
+    };
+    await db.batch([
+      db.prepare("CREATE TABLE apple_release(project_id TEXT PRIMARY KEY, summary TEXT)"),
+      db
+        .prepare("INSERT INTO apple_release VALUES ('shared',?),('b',?)")
+        .bind(
+          JSON.stringify({ app: "Pomina", apple: { ...apple, secret: "private" } }),
+          JSON.stringify({ apple: { ...apple, build: "8" } }),
+        ),
+      db.prepare("INSERT INTO managed_ci_run VALUES ('s',42,1,2)"),
+    ]);
+    const p = pair();
+    expect(
+      (await browser({ action: "approve", code: p.approve.code, scope: "global" })).status,
+    ).toBe(200);
+    expect((await p.exchange()).status).toBe(200);
+    const data = (await (await p.read()).json()) as { apple: unknown[] };
+    expect(data.apple).toEqual([{ organization: "demo", project: "a", ...apple }]);
+    expect(data).toMatchObject({
+      activity: [{ durationSeconds: 42, cacheHits: 1, cacheTasks: 2 }],
+    });
+    await db
+      .prepare("UPDATE apple_release SET summary=? WHERE project_id='shared'")
+      .bind(JSON.stringify({ app: "Another app", apple }))
+      .run();
+    expect(await (await p.read()).json()).toMatchObject({ apple: [] });
   } finally {
     await dispose();
   }

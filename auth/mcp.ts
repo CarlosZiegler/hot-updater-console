@@ -1,3 +1,4 @@
+import { appleReleases, type ReleaseBindings } from "./apple-releases";
 import type { D1Database } from "@cloudflare/workers-types";
 import { selectAccount, type AppContext } from "./apps";
 
@@ -34,6 +35,7 @@ async function read(
   now: number,
   hash: string,
   body: Record<string, unknown>,
+  env: ReleaseBindings,
 ) {
   if (Object.keys(body).some((k) => !["action", "organization", "project"].includes(k)))
     return deny();
@@ -59,16 +61,28 @@ async function read(
       );
   const [projects, builds, activity] = await db.batch<Record<string, unknown>>([
     query(
-      "SELECT name,slug,organization,organizationName,scope,expires FROM allowed ORDER BY organization,slug",
+      "SELECT id,name,slug,organization,organizationName,scope,expires FROM allowed ORDER BY organization,slug",
     ),
     query(`SELECT a.organization,a.slug project,b.platform,b.version,b.channel,b.source,b.created_at created,b.cache
  FROM managed_build b JOIN allowed a ON a.id=b.app_id ORDER BY b.created_at DESC LIMIT 100`),
-    query(`SELECT a.organization,a.slug project,t.action,t.state,t.created_at created
- FROM managed_activity t JOIN allowed a ON a.id=t.app_id ORDER BY t.created_at DESC LIMIT 100`),
+    query(`SELECT a.organization,a.slug project,t.action,t.state,t.created_at created,c.duration_seconds durationSeconds,c.cache_hits cacheHits,c.cache_tasks cacheTasks
+ FROM managed_activity t JOIN allowed a ON a.id=t.app_id LEFT JOIN managed_ci_run c ON c.activity_id=t.id ORDER BY t.created_at DESC LIMIT 100`),
   ]);
   const first = projects.results[0];
   if (!first) return deny();
   const asOf = new Date(now).toISOString();
+  const reports = await appleReleases(
+    env,
+    projects.results.map((row) => String(row.id)),
+  );
+  const apple = projects.results.flatMap(({ id, organization, slug }) => {
+    const report = reports.get(String(id));
+    return report ? [{ organization, project: slug, ...report }] : [];
+  });
+  const activityRows = activity.results.map(
+    ({ durationSeconds, cacheHits, cacheTasks, ...event }) =>
+      durationSeconds == null ? event : { ...event, durationSeconds, cacheHits, cacheTasks },
+  );
   if (first.scope === "project") {
     // Keep the original payload for existing clients.
     const withoutTags = ({ organization: _, project: __, ...row }: Record<string, unknown>) => row;
@@ -76,7 +90,8 @@ async function read(
       asOf,
       project: { name: first.name, slug: first.slug, expires: first.expires },
       builds: builds.results.map(withoutTags),
-      activity: activity.results.map(withoutTags),
+      activity: activityRows.map(withoutTags),
+      apple,
     });
   }
   return json({
@@ -90,7 +105,8 @@ async function read(
       organizationName,
     })),
     builds: builds.results,
-    activity: activity.results,
+    activity: activityRows,
+    apple,
   });
 }
 
@@ -100,6 +116,7 @@ async function bridge(
   token: string,
   body: Record<string, unknown>,
   now: number,
+  env: ReleaseBindings,
 ) {
   if (!/^Bearer hu_mcp_[a-f0-9]{64}$/.test(token)) return deny();
   const proof = token.slice(7);
@@ -146,7 +163,7 @@ async function bridge(
     );
     return json({ ok: true });
   }
-  return body.action === "read" ? read(db, origin, now, hash, body) : deny();
+  return body.action === "read" ? read(db, origin, now, hash, body, env) : deny();
 }
 
 async function approve(context: AppContext, body: Record<string, unknown>, now: number) {
@@ -190,6 +207,7 @@ export async function handleMcp(
   db: D1Database,
   origin: string,
   session: () => Promise<AppContext | null>,
+  env: ReleaseBindings,
 ) {
   if (
     request.method !== "POST" ||
@@ -204,7 +222,7 @@ export async function handleMcp(
   const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
   if (!body || typeof body !== "object") return deny();
   const now = Date.now();
-  if (auth !== null) return bridge(db, origin, auth, body, now);
+  if (auth !== null) return bridge(db, origin, auth, body, now, env);
   const browser = await session();
   if (!browser || typeof body.accountId !== "string") return deny();
   const context = selectAccount(browser, body.accountId);

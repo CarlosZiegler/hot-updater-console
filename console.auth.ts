@@ -474,8 +474,12 @@ const consoleAuth = {
       try {
         if (url.origin !== settings.baseURL) return appError(403);
         if (url.pathname === "/api/auth/mcp")
-          return await handleMcp(request, env.AUTH_DB, settings.baseURL, () =>
-            getManagedAppContext(request),
+          return await handleMcp(
+            request,
+            env.AUTH_DB,
+            settings.baseURL,
+            () => getManagedAppContext(request),
+            env,
           );
         if (url.pathname === "/api/auth/push")
           return await serverPush(

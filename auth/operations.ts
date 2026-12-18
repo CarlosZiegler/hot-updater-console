@@ -1,3 +1,4 @@
+import { appleReleases } from "./apple-releases";
 import { managePush, pushStatus, type PushEnv } from "./push";
 import type { D1Database } from "@cloudflare/workers-types";
 import {
@@ -60,6 +61,7 @@ const operations = new Map<string, AppRole>([
   ["remove", "admin"],
   ["build", "developer"],
   ["submit", "publisher"],
+  ["build-submit", "publisher"],
   ["update", "publisher"],
   ["finish", "developer"],
 ]);
@@ -191,7 +193,7 @@ export async function appOperations(
         .all(),
       db
         .prepare(
-          "SELECT action,state,created_at AS created FROM managed_activity WHERE app_id=? ORDER BY created_at DESC LIMIT 30",
+          "SELECT action,state,created_at AS created,duration_seconds durationSeconds,cache_hits cacheHits,cache_tasks cacheTasks FROM managed_activity LEFT JOIN managed_ci_run ON activity_id=id WHERE app_id=? ORDER BY created_at DESC LIMIT 30",
         )
         .bind(appId)
         .all(),
@@ -203,10 +205,7 @@ export async function appOperations(
             )
             .bind(appId, app.role)
             .all(),
-      env.RELEASE_DB?.prepare("SELECT summary FROM apple_release WHERE project_id=?")
-        .bind(appId === env.MANAGED_APPLE_PROJECT ? "shared" : appId)
-        .first<string>("summary")
-        .catch(() => null),
+      appleReleases(env, [appId]),
       env.APPLE_EVENTS_ENABLED === "1"
         ? env.RELEASE_DB?.prepare(
             "SELECT event_type AS type, state, received_at AS received FROM apple_webhook_event WHERE project_id=? ORDER BY received_at DESC LIMIT 10",
@@ -216,45 +215,21 @@ export async function appOperations(
             .catch(() => null)
         : null,
     ]);
-    let release = null;
-    if (apple) {
-      try {
-        const summary = JSON.parse(apple);
-        if (appId === env.MANAGED_APPLE_PROJECT && (summary.app ?? summary.apple?.app) !== "Pomina")
-          throw new Error("Unrelated release");
-        const { checkedAt, version, build, activeInternalBuild, delivery, storeState, selection } =
-          summary.apple;
-        if (
-          Number.isSafeInteger(checkedAt) &&
-          checkedAt > 0 &&
-          checkedAt <= 8640000000000000 &&
-          [version, build, activeInternalBuild, delivery, storeState, selection].every(
-            (x) => x === null || (typeof x === "string" && /^[a-zA-Z0-9_.-]{1,60}$/.test(x)),
-          )
-        )
-          release = {
-            checkedAt,
-            version,
-            build,
-            activeInternalBuild,
-            delivery,
-            storeState,
-            selection,
-          };
-      } catch {
-        /* An incomplete feed does not affect the project history. */
-      }
-    }
     return result({
       app,
       builds: builds.results,
       activity: activity.results,
       values: values.results,
-      apple: release,
+      apple: apple.get(appId) ?? null,
       events: events?.results ?? [],
     });
   }
-  if (action === "build" || action === "submit" || action === "update") {
+  if (
+    action === "build" ||
+    action === "build-submit" ||
+    action === "submit" ||
+    action === "update"
+  ) {
     if (
       !hash ||
       (action === "build" &&
