@@ -117,3 +117,59 @@ it("fails closed when the provider belongs to another app", async () => {
   expect(await sendNative("{}", "demo", "apns:" + "b".repeat(64), message)).toBe("failed");
   expect(f).not.toHaveBeenCalled();
 });
+
+it("shares provider credentials only with listed projects and keeps each destination distinct", async () => {
+  const { projectCredentials } = await import("./provider-bindings");
+  const first = crypto.randomUUID(),
+    second = crypto.randomUUID(),
+    other = crypto.randomUUID();
+  const apns = await keys(true),
+    fcm = await keys(false);
+  const route = { apns: { credential: "STUDIO" }, fcm: { credential: "STUDIO" } };
+  const env = {
+    NATIVE_PUSH_PROJECTS: JSON.stringify({ [first]: route, [second]: route, [other]: route }),
+    PUSH_APNS_STUDIO: JSON.stringify({
+      teamId: "ABCDEFGHIJ",
+      keyId: "ABCDEFGHIJ",
+      privateKey: apns.privateKey,
+      sandbox: false,
+      targets: { [first]: "com.example.first", [second]: "com.example.second" },
+    }),
+    PUSH_FCM_STUDIO: JSON.stringify({
+      clientEmail: "sender@demo.iam.gserviceaccount.com",
+      privateKey: fcm.privateKey,
+      targets: { [first]: "example-one", [second]: "example-two" },
+    }),
+  };
+  const f = vi.fn(async (url: string) =>
+    url.includes("oauth2")
+      ? Response.json({ access_token: "test-only", expires_in: 3600 })
+      : url.includes("googleapis")
+        ? Response.json({ name: "projects/demo/messages/id" })
+        : new Response(null, { status: 200 }),
+  );
+  vi.stubGlobal("fetch", f);
+  for (const provider of ["apns", "fcm"] as const) {
+    expect(await nativeState(projectCredentials(env, other, provider), other, provider)).toBe(
+      "invalid",
+    );
+    expect(await nativeState(projectCredentials(env, first, provider), other, provider)).toBe(
+      "missing",
+    );
+    for (const id of [first, second]) {
+      const config = projectCredentials(env, id, provider);
+      expect(await sendNative(config, id, provider + ":" + "a".repeat(64), message)).toBe(
+        "accepted",
+      );
+    }
+  }
+  const calls = f.mock.calls as unknown as [string, { headers: Record<string, string> }][];
+  expect(calls.slice(0, 2).map(([, init]) => init.headers["apns-topic"])).toEqual([
+    "com.example.first",
+    "com.example.second",
+  ]);
+  expect(calls.map(([url]) => url).filter((url) => url.includes("fcm.googleapis.com"))).toEqual([
+    "https://fcm.googleapis.com/v1/projects/example-one/messages:send",
+    "https://fcm.googleapis.com/v1/projects/example-two/messages:send",
+  ]);
+});

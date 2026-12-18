@@ -160,3 +160,24 @@ binding. sendUser takes userId, title, body and optional requestId.
 The Worker checks registration ownership at enqueue and before dispatch.
 Native provider responses finalize the delivery directly. Expo uses the
 existing delayed ticket lookup. No provider confirms user interaction.
+
+## Use a sender for selected apps
+
+The private Worker also accepts named provider bindings. Store each provider
+credential as its own Worker secret. Keep the existing per-project server
+keys and controls. Never put the provider's private key in the app or browser.
+All examples below use synthetic values.
+
+- In NATIVE_PUSH_PROJECTS, set an approved UUID entry to
+  `{"apns":{"credential":"STUDIO_PROD"},"fcm":{"credential":"STUDIO"}}`.
+- PUSH_APNS_STUDIO_PROD contains teamId, keyId, privateKey, sandbox (boolean)
+  and targets, an object mapping approved UUIDs to exact iOS bundle IDs.
+  Keep separate aliases for each Apple team and environment.
+- PUSH_FCM_STUDIO contains clientEmail, privateKey and targets, an object
+  mapping approved UUIDs to Firebase target project IDs. The service account
+  needs sending rights in every target project.
+
+A route and a matching targets entry are both required. Omit a provider to
+disable its configuration. The existing inline format is still supported.
+Never use a wildcard or fall back to another app's configuration. Verify
+provider status before enabling delivery. Test one opted-in device first.

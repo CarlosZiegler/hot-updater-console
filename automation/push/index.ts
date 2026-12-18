@@ -1,3 +1,4 @@
+import { projectCredentials, type ProviderBindings } from "./provider-bindings";
 import { nativeState, sendNative, type ProviderState } from "./native";
 import {
   PushConfigError,
@@ -16,11 +17,10 @@ import {
   sendExpoPush,
 } from "./expo";
 
-export interface Env {
+export interface Env extends ProviderBindings {
   PUSH_DB: D1Database;
   QUEUE: Queue<QueueJob>;
   PUSH_KEY?: string;
-  NATIVE_PUSH_PROJECTS?: string;
   EXPO_ACCESS_TOKENS?: string;
   EXPO_PUSH_APPS?: string;
   PUSH_ENABLED?: string;
@@ -43,8 +43,8 @@ function expoAllowed(env: Env, appId: string) {
 }
 async function providersFor(env: Env, appId: string) {
   const [apns, fcm] = await Promise.all([
-    nativeState(env.NATIVE_PUSH_PROJECTS, appId, "apns"),
-    nativeState(env.NATIVE_PUSH_PROJECTS, appId, "fcm"),
+    nativeState(projectCredentials(env, appId, "apns"), appId, "apns"),
+    nativeState(projectCredentials(env, appId, "fcm"), appId, "fcm"),
   ]);
   return { apns, fcm, expo: expoAllowed(env, appId) };
 }
@@ -284,7 +284,8 @@ async function handleRegister(body: Record<string, unknown>, env: Env): Promise<
 
   if (
     (body.provider === "fcm" || body.provider === "apns") &&
-    (await nativeState(env.NATIVE_PUSH_PROJECTS, appId, body.provider)) !== "configured"
+    (await nativeState(projectCredentials(env, appId, body.provider), appId, body.provider)) !==
+      "configured"
   )
     return jsonResponse({ error: "provider_unavailable" }, 503);
   if (body.provider === "expo" && !expoAllowed(env, appId))
@@ -746,7 +747,12 @@ async function processSendJob(
   }
 
   if (token.startsWith("apns:") || token.startsWith("fcm:")) {
-    const state = await sendNative(env.NATIVE_PUSH_PROJECTS, job.appId, token, { title, body });
+    const state = await sendNative(
+      projectCredentials(env, job.appId, token.startsWith("apns:") ? "apns" : "fcm"),
+      job.appId,
+      token,
+      { title, body },
+    );
     if (state === "device_not_registered")
       await invalidateExactRegistration(
         env.PUSH_DB,
