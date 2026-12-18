@@ -38,6 +38,6 @@ export default defineConsoleConfig((request) => {
       bucketName: env.BUCKET_NAME,
     }),
     // The plugins the managed Cloudflare Worker runs: API keys, Insights, and Remote Config.
-    plugins: [apiKeys(), insights(), remoteConfig()],
+    plugins: [apiKeys(), insights({ retention: { rawDays: 90, dailyDays: 400 } }), remoteConfig()],
   };
 });

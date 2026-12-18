@@ -10,6 +10,7 @@ it("keeps app data, secrets, CLI and the legacy backend scoped to current access
     "0004_apps",
     "0005_operations",
     "0007_managed_accounts",
+    "0008_project_icons",
   );
   try {
     const owner = await testSession(db, "owner"),
@@ -49,6 +50,31 @@ it("keeps app data, secrets, CLI and the legacy backend scoped to current access
     expect(await (await run(owner, details)).text()).not.toContain(input.value);
     const stored = await db.prepare("SELECT value FROM managed_value").first<string>("value");
     expect(stored).toMatch(/^v1\./);
+    expect((await run(owner, { ...input, name: "EXPO_PUBLIC_LABEL" })).status).toBe(400);
+    expect((await run(owner, { ...input, kind: "public" })).status).toBe(400);
+    expect((await run(owner, { ...input, kind: "credential", name: "SIGNING" })).status).toBe(200);
+    const listed = (await (await run(owner, details)).json()) as {
+      values: Record<string, unknown>[];
+    };
+    expect(listed.values).toHaveLength(2);
+    for (const entry of listed.values)
+      expect(Object.keys(entry).sort()).toEqual(["environment", "kind", "name", "updated"]);
+    const storedCredential = await db
+      .prepare("SELECT value FROM managed_value WHERE kind='credential'")
+      .first<string>("value");
+    expect(storedCredential).toMatch(/^v1\./);
+    expect(storedCredential).not.toContain(input.value);
+    expect(storedCredential).not.toEqual(stored);
+    expect(
+      (
+        await run(owner, {
+          ...input,
+          kind: "public",
+          name: "EXPO_PUBLIC_ENV",
+          value: "line1\nline2",
+        })
+      ).status,
+    ).toBe(400);
     expect(
       (await run(owner, { ...input, kind: "public", name: "EXPO_PUBLIC_LABEL", value: "Hello" }))
         .status,

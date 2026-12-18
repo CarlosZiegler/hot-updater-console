@@ -21,6 +21,7 @@ const setup = async () => {
     "0005_operations",
     "0006_push",
     "0007_managed_accounts",
+    "0008_project_icons",
   );
   try {
     const owner = await testSession(db, "owner");
@@ -387,4 +388,45 @@ describe("Accounts on one managed host", () => {
       await dispose();
     }
   });
+});
+
+it("limits directory icons and daily counts to the selected account and granted apps", async () => {
+  const { db, guest, owner, call, dispose } = await setup();
+  try {
+    const now = Date.now();
+    const day = 86400000;
+    await db.batch([
+      db.prepare("INSERT INTO managed_app_member VALUES ('atlas','guest','viewer',1)"),
+      db.prepare(
+        "INSERT INTO managed_app_icon VALUES ('orbit', 'iVBORw0KGgoAAAAAAAAAAAAAAAAAAAAAAAAAA')",
+      ),
+      db
+        .prepare(`INSERT INTO managed_build VALUES
+        ('atlas','1','ios','1.0','production','local',?,NULL),
+        ('atlas','2','android','2.0','production','local',?,NULL),
+        ('orbit','3','ios','3.0','production','local',?,NULL),
+        ('atlas','4','android','4.0','production','local',?,NULL)`)
+        .bind(now, now, now, now - 91 * day),
+      db
+        .prepare("INSERT INTO managed_activity VALUES ('e','atlas','submit','failed',?,NULL)")
+        .bind(now),
+    ]);
+    const visible = (await (await call(guest)).json()) as { apps: unknown[] };
+    expect(visible.apps).toHaveLength(1);
+    expect(visible.apps[0]).toMatchObject({
+      id: "atlas",
+      summary: {
+        latestVersion: "2.0",
+        latestAction: "submit",
+        latestState: "failed",
+        daily: [
+          { day: Math.floor(now / day), builds: 2, ios: 1, android: 1, operations: 1, failed: 1 },
+        ],
+      },
+    });
+    expect(JSON.stringify(visible)).not.toContain("iVBOR");
+    expect(await (await call(owner)).text()).toContain("iVBOR");
+  } finally {
+    await dispose();
+  }
 });

@@ -204,3 +204,17 @@ accounts with a valid invitation or project grant. An invitation alone
 does not allow project operations. The CLI can send `accountId` with
 `projects` or `create` to select an account. Existing clients can keep
 using a linked app ID. Each operation checks current project access.
+
+### Project directory
+
+Apply migration 0008 to AUTH_DB before deploying this directory. The optional
+`managed_app_icon.png` column stores a base64-encoded PNG thumbnail without
+the data URI prefix, up to 24 KiB encoded. Use the project's actual app icon
+at 96 × 96 pixels. Bind the asset to the exact managed app ID and verify
+the organization before inserting it. Never match a slug across accounts.
+The directory uses a monogram until a thumbnail is provided.
+
+The directory reports up to 90 UTC days of recorded builds and operations
+for the caller's visible projects. Counts do not depend on the per-project
+history page limits. A recorded build is independent of a CLI action.
+A completed local command does not imply store approval.

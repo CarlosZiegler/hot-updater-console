@@ -1,3 +1,4 @@
+import { readDirectory } from "./directory";
 import type { D1Database } from "@cloudflare/workers-types";
 
 const roles = ["viewer", "developer", "publisher", "admin"] as const;
@@ -462,5 +463,8 @@ export const handleApps = async (request: Request, initial: AppContext) => {
     return appError(405);
   }
   const state = await readApps(context);
-  return state ? Response.json(state, { headers: noStore }) : appError(403);
+  if (!state) return appError(403);
+  const { today, summaries } = await readDirectory(context);
+  const apps = state.apps.map((app) => ({ ...app, summary: summaries.get(app.id) }));
+  return Response.json({ ...state, today, apps }, { headers: noStore });
 };

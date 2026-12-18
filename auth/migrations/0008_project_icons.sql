@@ -1,0 +1,4 @@
+CREATE TABLE IF NOT EXISTS managed_app_icon (
+  app_id TEXT PRIMARY KEY NOT NULL REFERENCES managed_app(id) ON DELETE CASCADE,
+  png TEXT NOT NULL CHECK(length(png) BETWEEN 32 AND 24576 AND png LIKE 'iVBORw0KGgo%')
+);

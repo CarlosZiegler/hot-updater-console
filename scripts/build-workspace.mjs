@@ -12,7 +12,7 @@ const ui = resolve(source, "packages/console");
 const read = (file) => readFile(file, "utf8");
 const { name, version } = JSON.parse(await read(join(ui, "package.json")));
 assert.equal(name, "@hot-updater/console");
-assert.equal(version, "1.2.7", "Review the server and adapter versions before upgrading.");
+assert.equal(version, "1.2.8", "Review the server and adapter versions before upgrading.");
 const manifest = JSON.parse(await read(join(host, "package.json")));
 const stage = await mkdtemp(join(tmpdir(), "console-workspace-"));
 const run = (cwd, ...args) => execFileSync("pnpm", args, { cwd, stdio: "inherit" });
