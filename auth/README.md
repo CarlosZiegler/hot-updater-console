@@ -239,7 +239,11 @@ login within 15 minutes. Save the eight single-use recovery codes before
 confirming the authenticator code. Changing the enabled state revokes other
 browser sessions and the user's CLI and MCP grants.
 
-Use `hu mcp login` and approve the scope in `/projects?settings=mcp`.
+[Install the workspace CLI](https://github.com/CarlosZiegler/hot-updater/blob/zietec/experiments/tanstack-mcp/hu.md#install-hu)
+and run `hu --help`. For a custom host, configure its HTTPS origin before
+pairing. Start `hu mcp login`, approve the scope in `/projects?settings=mcp`
+and check `hu mcp status`. Register the installed executable with the client
+using the arguments `mcp serve`. The workspace login (`hu login`) is separate.
 Project is the default and preserves existing connections. Organization
 includes all currently accessible projects in the selected organization.
 Global includes all currently accessible projects across organizations on
