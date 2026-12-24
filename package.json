@@ -23,8 +23,8 @@
   },
   "dependencies": {
     "@better-auth/utils": "0.4.2",
-    "@hot-updater/console": "1.1.26",
-    "@hot-updater/server": "1.1.26",
+    "@hot-updater/console": "1.2.12",
+    "@hot-updater/server": "1.2.12",
     "better-auth": "^1.6.23",
     "drizzle-orm": "0.45.2",
     "react": "^19.2.4",
@@ -32,7 +32,7 @@
   },
   "devDependencies": {
     "@cloudflare/workers-types": "5.20260903.1",
-    "@hot-updater/cloudflare": "1.1.26",
+    "@hot-updater/cloudflare": "1.2.12",
     "@types/node": "^25.5.0",
     "@types/react": "^19.2.14",
     "@types/react-dom": "^19.2.0",
