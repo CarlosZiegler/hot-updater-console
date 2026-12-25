@@ -156,7 +156,7 @@ export async function serverPush(env: PushEnv, request: Request) {
   const message =
     appId === env.GENERIC_PUSH_ONLY
       ? { title: "Pomina", body: "Open the app to see your update." }
-      : { title: data.title, body: data.body };
+      : { title: data.title, body: data.body, data: data.data };
   if (action === "sendUser" && subject && code(requestId)) {
     const r = await dispatch(env.PUSH_SERVICE, "send-user", {
       appId,

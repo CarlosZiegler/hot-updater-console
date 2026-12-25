@@ -63,9 +63,13 @@ it("sends a single account event directly to APNs and FCM with no Expo requests 
         env,
       );
     const calls: string[] = [];
-    vi.stubGlobal("fetch", async (input: string) => {
+    const bodies: Record<string, unknown> = {};
+    vi.stubGlobal("fetch", async (input: string, init: RequestInit) => {
       const url = new URL(input);
       calls.push(url.hostname);
+      // Cloudflare Workers throw on "error" at the compatibility date of this Worker.
+      if (init.redirect !== "manual") throw new TypeError("Invalid redirect value");
+      if (typeof init.body === "string") bodies[url.hostname] = JSON.parse(init.body);
       switch (url.hostname) {
         case "oauth2.googleapis.com":
           return Response.json({ access_token: "test-only", expires_in: 3600 });
@@ -139,6 +143,7 @@ it("sends a single account event directly to APNs and FCM with no Expo requests 
       requestId: crypto.randomUUID(),
       title: "Demo",
       body: "Update",
+      data: { url: "/messages/12", club: "a" },
     });
     expect(jobs).toHaveLength(2);
     await handleQueue(
@@ -155,6 +160,14 @@ it("sends a single account event directly to APNs and FCM with no Expo requests 
       "oauth2.googleapis.com",
     ]);
     expect(jobs).toHaveLength(0);
+    const data = { club: "a", url: "/messages/12" };
+    expect(bodies["api.push.apple.com"]).toMatchObject({
+      aps: { alert: { title: "Demo", body: "Update" } },
+      body: data,
+    });
+    expect(bodies["fcm.googleapis.com"]).toMatchObject({
+      message: { data: { body: JSON.stringify(data) } },
+    });
     expect(
       await db
         .prepare("SELECT count(*) AS n FROM push_deliveries WHERE state='accepted'")

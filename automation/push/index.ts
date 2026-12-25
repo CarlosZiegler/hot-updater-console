@@ -9,6 +9,7 @@ import {
   sha256Hex,
   tokenAad,
 } from "./crypto";
+import { validateData, type MessageData } from "./data";
 import {
   RECEIPT_DELAY_SECONDS,
   fetchExpoReceipt,
@@ -369,7 +370,8 @@ async function sendUser(body: Record<string, unknown>, env: Env) {
     !appId ||
     !parent ||
     !validateMessageText(body.title, MAX_TITLE_CHARS) ||
-    !validateMessageText(body.body, MAX_BODY_CHARS)
+    !validateMessageText(body.body, MAX_BODY_CHARS) ||
+    validateData(body.data) === null
   )
     return jsonResponse({ error: "invalid_input" }, 400);
   if (!(await allowsSending(env, appId))) return jsonResponse({ error: "push_disabled" }, 503);
@@ -415,11 +417,12 @@ async function handleSend(
   const requestId = validateUuid(body.requestId);
   const title = validateMessageText(body.title, MAX_TITLE_CHARS);
   const messageBody = validateMessageText(body.body, MAX_BODY_CHARS);
-  if (!appId || !deviceId || !requestId || !title || !messageBody) {
+  const data = validateData(body.data);
+  if (!appId || !deviceId || !requestId || !title || !messageBody || data === null) {
     return jsonResponse({ error: "invalid_input" }, 400);
   }
 
-  const serializedPayload = JSON.stringify({ title, body: messageBody });
+  const serializedPayload = JSON.stringify({ title, body: messageBody, data });
   if (new TextEncoder().encode(serializedPayload).byteLength > MAX_PAYLOAD_BYTES) {
     return jsonResponse({ error: "payload_too_large" }, 400);
   }
@@ -434,7 +437,9 @@ async function handleSend(
     return jsonResponse({ error: "internal_error" }, 500);
   }
 
-  const payloadHash = await sha256Hex(`${appId}\0${deviceId}\0${title}\0${messageBody}`);
+  const payloadHash = await sha256Hex(
+    `${appId}\0${deviceId}\0${title}\0${messageBody}${data ? `\0${JSON.stringify(data)}` : ""}`,
+  );
 
   const existing = await env.PUSH_DB.prepare(
     "SELECT state, payload_hash FROM push_deliveries WHERE app_id = ? AND request_id = ?",
@@ -721,6 +726,7 @@ async function processSendJob(
   let token: string;
   let title: string;
   let body: string;
+  let data: MessageData | undefined;
   try {
     const key = await importPushKey(env.PUSH_KEY);
     token = await decryptString(key, device.token_enc, tokenAad(job.appId, delivery.device_id));
@@ -729,7 +735,11 @@ async function processSendJob(
       delivery.payload_enc,
       messageAad(job.appId, job.requestId),
     );
-    const parsed = JSON.parse(decryptedPayload) as { title?: unknown; body?: unknown };
+    const parsed = JSON.parse(decryptedPayload) as {
+      title?: unknown;
+      body?: unknown;
+      data?: MessageData;
+    };
     if (
       (!isValidExpoPushToken(token) && !token.startsWith("apns:") && !token.startsWith("fcm:")) ||
       typeof parsed.title !== "string" ||
@@ -739,6 +749,7 @@ async function processSendJob(
     }
     title = parsed.title;
     body = parsed.body;
+    data = parsed.data;
   } catch (err) {
     const code = err instanceof PushConfigError ? err.code : "decrypt_failed";
     await finalizeSend(env.PUSH_DB, job.appId, job.requestId, "failed", null, code);
@@ -752,6 +763,7 @@ async function processSendJob(
       job.appId,
       token,
       { title, body },
+      data,
     );
     if (state === "device_not_registered")
       await invalidateExactRegistration(
@@ -801,6 +813,7 @@ async function processSendJob(
     token,
     title,
     body,
+    data,
     accessToken: accessTokenResult.token,
   });
 

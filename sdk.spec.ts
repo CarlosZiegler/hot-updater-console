@@ -120,6 +120,28 @@ it("uses the authenticated user and drops fields supplied by the device", async 
   ).rejects.toThrow();
   expect(calls).toHaveLength(1);
 });
+it("sends to the given account with the data the app opens and does not follow a redirect", async () => {
+  const transport = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ ok: true, requestId: "r", deliveries: [] }))
+    .mockResolvedValueOnce(new Response(null, { status: 302 }));
+  const push = createPush({ key: "hu_push_" + "c".repeat(64), transport });
+  const event = {
+    to: "account",
+    title: "Demo",
+    body: "Update",
+    data: { url: "/messages/12" },
+  };
+  await push.send(event);
+  const init = transport.mock.calls[0][1];
+  expect(init.redirect).toBe("manual");
+  expect(JSON.parse(init.body)).toMatchObject({
+    action: "sendUser",
+    userId: "account",
+    data: { url: "/messages/12" },
+  });
+  await expect(push.send(event)).rejects.toMatchObject({ status: 302 });
+});
 it("rejects Expo enrollment by default even if a mobile client submits an Expo token", async () => {
   const transport = vi.fn();
   const push = createPush({ key: "hu_push_" + "b".repeat(64), transport });

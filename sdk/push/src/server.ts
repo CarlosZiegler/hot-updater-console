@@ -33,7 +33,9 @@ export function createPush({
       headers: { "content-type": "application/json", authorization: "Bearer " + key },
       method: "POST",
       body: JSON.stringify(body),
-      redirect: "error",
+      // Cloudflare Workers refuse "error" before compatibility date 2026-12-22. With
+      // "manual" a redirect is not followed either and fails the check below.
+      redirect: "manual",
       signal: AbortSignal.timeout(15000),
     });
     if (!response.ok) throw new PushError(response.status);
@@ -74,11 +76,14 @@ export function createPush({
       to,
       title,
       body,
+      data,
       requestId = crypto.randomUUID(),
     }: {
       to: string;
       title: string;
       body: string;
+      /** Read by the app when the notification is opened, e.g. the screen to show. */
+      data?: Record<string, string>;
       requestId?: string;
     }) {
       return request<SendResult>({
@@ -87,6 +92,7 @@ export function createPush({
         requestId,
         title,
         body,
+        data,
       });
     },
     receipt(requestId: string) {

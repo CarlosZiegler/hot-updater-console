@@ -19,7 +19,7 @@ All endpoints require `POST` with a JSON object body (max 16 KiB) over a trusted
 | --- | --- | --- |
 | `POST /register` | `{ appId, deviceId, provider, token }` | `200 { ok: true }` |
 | `POST /unregister` | `{ appId, deviceId }` | `200 { ok: true, removed: boolean }` |
-| `POST /send` | `{ appId, deviceId, requestId, title, body }` | `202 { ok: true, id, state: "queued", deduplicated: false }` (or `200` on idempotent replay, `409` on payload mismatch, `404` if unregistered, `429` if rate limited) |
+| `POST /send` | `{ appId, deviceId, requestId, title, body, data? }` | `202 { ok: true, id, state: "queued", deduplicated: false }` (or `200` on idempotent replay, `409` on payload mismatch, `404` if unregistered, `429` if rate limited) |
 | `POST /status` | `{ appId }` | `200 { enabled: boolean, devices: number, recent: [{ state, created, id }] }` |
 
 Validation rules:
@@ -27,6 +27,7 @@ Validation rules:
 - `deviceId`: `1..128` safe identifier characters (`[A-Za-z0-9._:@-]`).
 - `token`: Native token for the selected provider.
 - `title` / `body`: non-empty strings bounded below Expo's 4096-byte payload limit.
+- `data` (optional): up to 10 text values, 1 KB together, for the app to read when the notification is opened. Keys are letters, digits and `_`. Delivered under `body` (an object from APNs, JSON text from FCM), where expo-notifications reads it.
 - When `PUSH_ENABLED !== "1"`, mutating endpoints return `503` and queued sends do not call Expo; `/status` continues returning `enabled: false`.
 
 ## Security & Privacy Guarantees
@@ -112,7 +113,7 @@ The service generates a UUID when omitted. A successful send response
 acknowledges the request only. An accepted receipt confirms provider
 acceptance. Neither confirms arrival or a read on the phone.
 The GENERIC_PUSH_ONLY console variable points to the Pomina project ID.
-That route replaces caller content with a fixed message.
+That route replaces caller content with a fixed message and drops `data`.
 
 The private /settings route accepts appId and enabled. The private /receipt
 route accepts appId and requestId. Only the console binding should call these

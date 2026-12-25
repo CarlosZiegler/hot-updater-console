@@ -1,3 +1,5 @@
+import type { MessageData } from "./data";
+
 type Apple = {
   teamId: string;
   keyId: string;
@@ -112,7 +114,9 @@ async function authorize(id: string, config: Apple | Google) {
   });
   const r = await fetch(oauth, {
     method: "POST",
-    redirect: "error",
+    // Workers refuse "error" at this compatibility date. "manual" returns the 3xx,
+    // which counts as a failure like any other status that is not a success.
+    redirect: "manual",
     signal: AbortSignal.timeout(10000),
     body: new URLSearchParams({
       grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
@@ -135,6 +139,7 @@ export async function sendNative(
   appId: string,
   encoded: string,
   message: Message,
+  data?: MessageData,
 ): Promise<Outcome> {
   const apple = encoded.startsWith("apns:");
   const token = encoded.slice(apple ? 5 : 4);
@@ -166,10 +171,18 @@ export async function sendNative(
     headers["apns-topic"] = config.bundleId;
     headers["apns-push-type"] = "alert";
     headers["apns-priority"] = "10";
-    payload = { aps: { alert: message, sound: "default" } };
+    // expo-notifications reads the data from "body" on both platforms: an object
+    // from APNs, JSON text from FCM.
+    payload = { aps: { alert: message, sound: "default" }, body: data };
   } else {
     url = "https://fcm.googleapis.com/v1/projects/" + config.projectId + "/messages:send";
-    payload = { message: { token, notification: message } };
+    payload = {
+      message: {
+        token,
+        notification: message,
+        data: data && { body: JSON.stringify(data) },
+      },
+    };
   }
   const body = JSON.stringify(payload);
   if (encoder.encode(body).length > 4096) return "failed";
@@ -177,7 +190,7 @@ export async function sendNative(
     const r = await fetch(url, {
       headers,
       method: "POST",
-      redirect: "error",
+      redirect: "manual",
       body,
       signal: AbortSignal.timeout(15000),
     });

@@ -61,6 +61,7 @@ it("scopes push requests by server key and cannot release private content or a d
         action: "send",
         title: "private",
         body: "private",
+        data: { url: "private" },
         deviceId: "device",
         requestId: crypto.randomUUID(),
         ...extra,

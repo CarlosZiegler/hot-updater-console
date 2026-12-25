@@ -1,3 +1,5 @@
+import type { MessageData } from "./data";
+
 export const EXPO_SEND_URL = "https://exp.host/--/api/v2/push/send";
 export const EXPO_RECEIPTS_URL = "https://exp.host/--/api/v2/push/getReceipts";
 export const RECEIPT_DELAY_SECONDS = 15 * 60;
@@ -142,6 +144,7 @@ export async function sendExpoPush(input: {
   token: string;
   title: string;
   body: string;
+  data?: MessageData;
   accessToken?: string;
   timeoutMs?: number;
 }): Promise<ExpoSendResult> {
@@ -156,6 +159,7 @@ export async function sendExpoPush(input: {
         to: input.token,
         title: input.title,
         body: input.body,
+        data: input.data,
       }),
       signal: controller.signal,
     });

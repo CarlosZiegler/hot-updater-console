@@ -104,6 +104,7 @@ const result = await push.send({
   to: userId,
   title: "Update",
   body: "Open the app.",
+  data: { url: "/messages/12" }, // optional
   requestId: event.uuid,
 })
 for (const item of result.deliveries) {
@@ -117,6 +118,11 @@ The backend authenticates the caller, enforces device ownership and consent,
 and validates all incoming input. Use opaque user IDs. Never accept the
 account ID or a send operation from the enrollment body. The project is
 determined by the server key. Rotate keys on the server only.
+
+`data` holds up to 10 text values, 1 KB together, for the app to read when the
+notification is opened. With expo-notifications it is
+`response.notification.request.content.data`. Treat it as untrusted input: open
+only screens the app knows.
 
 Use a stable UUID per event for retries. Each device gets a separate
 request ID, scoped to the project, account and installation. An empty

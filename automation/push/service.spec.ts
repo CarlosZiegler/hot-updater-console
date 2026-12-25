@@ -91,10 +91,24 @@ it("allows only explicitly enabled apps and supports generated device IDs, recei
     expect((await post(second, register)).status).toBe(503);
     const { deviceId } = (await (await post(first, register)).json()) as { deviceId: string };
     expect(deviceId).toMatch(/^hu_[0-9a-f]{64}$/);
-    const send = { action: "send", to: deviceId, title: "Demo", body: "Your update is ready" };
-    const { requestId } = (await (await post(first, send)).json()) as { requestId: string };
+    const send = {
+      action: "send",
+      to: deviceId,
+      title: "Demo",
+      body: "Your update is ready",
+      data: { url: "/updates/7" },
+    };
+    const { requestId } = (await (await post(first, send)).json()) as {
+      requestId: string;
+    };
     expect(requestId).toBeTruthy();
     await post(first, { ...send, requestId });
+    expect(jobs).toHaveLength(1);
+    expect((await post(first, { ...send, requestId, data: { url: "/updates/8" } })).status).toBe(
+      409,
+    );
+    for (const data of ["/updates/7", { url: 7 }, { "a.b": "x" }, { url: "x".repeat(1100) }])
+      expect((await post(first, { ...send, data })).status).toBe(400);
     expect(jobs).toHaveLength(1);
     const receipt = { action: "receipt", requestId };
     expect((await post(second, receipt)).status).toBe(404);
@@ -115,7 +129,12 @@ it("allows only explicitly enabled apps and supports generated device IDs, recei
       }
     }
     await drain();
-    expect(await (await post(first, receipt)).json()).toMatchObject({ state: "accepted" });
+    expect(await (await post(first, receipt)).json()).toMatchObject({
+      state: "accepted",
+    });
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body).data).toEqual({
+      url: "/updates/7",
+    });
     const userId = "demo-user";
     const phone = "hu_" + crypto.randomUUID(),
       tablet = "hu_" + crypto.randomUUID();

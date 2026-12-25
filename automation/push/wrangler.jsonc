@@ -14,7 +14,9 @@
   "triggers":{"crons":["17 2 * * *"]},
   "vars": {
     // Set to "1" to enable push operations; any other value keeps the Worker disabled.
-    "PUSH_ENABLED": "0", "PUSH_PROJECT_CONTROLS":"1"
+    "PUSH_ENABLED": "0", "PUSH_PROJECT_CONTROLS":"1",
+    // Sends accepted per app and minute; registrations get twice as many.
+    "PUSH_RATE_LIMIT_PER_MIN": "600"
   },
   "d1_databases": [
     {
